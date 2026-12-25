@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: reach HALF-DB... [-- RATE...]  - (after scripts/ask on the router's channel) sends empty frames to the own router (address in private/router.txt) and shows how many
+attempts of 100 are acknowledged, for each rate and power; LEN=bytes: longer frames"""
+import os, re, subprocess, sys
+os.chdir(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
+sym = lambda n: subprocess.run(['python3', 'scripts/image.py', 'symbol', 'out/t/radio.elf', n], capture_output=True, text=True).stdout.strip()
+a = sys.argv[1:]; i = a.index('--') if '--' in a else len(a); P = [int(x) for x in a[:i]]; R = [int(x, 16) for x in a[i + 1:]] or [0x43, 0x03, 0x01, 0x00, 0x04]
+m = [l.split()[0].split(':') for l in open(os.environ.get('NET', 'private/router.txt')) if float(l.split()[1]) < 3000][0]; lo, hi = '0x' + ''.join(m[3::-1]), '0x' + m[5] + m[4]
+name = {0x43: '1M', 0x42: '2M', 0x41: '5.5M', 0x40: '11M', 3: '6M', 7: '9M', 2: '12M', 6: '18M', 1: '24M', 5: '36M', 0: '48M', 4: '54M'}; ack, acked = sym('ack'), sym('acked'); N = 20; L = int(os.environ.get('LEN', 24))
+print('half dB  ' + ''.join(f'{p:5}' for p in P))
+for r in R:
+    c = []
+    for p in P: c += [f'call {ack} {lo} {hi} {r:#x} {p} {N} {L}', f'win {acked} 8']
+    o = subprocess.run(['./wifi.sh', 'wl'] + c, capture_output=True, text=True).stdout.split('\n')
+    tries = [int(re.search(r'\((\d+)\) after', l)[1]) for l in o if ' after ' in l]; got = [int(l.split()[3], 16) for l in o if re.match(r'[0-9a-f]{8}:', l)]
+    print(f'{name[r]:8} ' + ''.join(f'{100 * g // max(t, 1):5}' for g, t in zip(got, tries)), flush=True)

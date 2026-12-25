@@ -1,0 +1,14 @@
+# closed files, dumps of the chip, recordings: extract them from your own device
+private/
+ghidra/
+*.asm
+# builds
+out/
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
+__pycache__/

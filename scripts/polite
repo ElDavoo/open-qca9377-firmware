@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: polite RATE HALF-DB [ROUNDS]  - do we send although others have reserved the channel? For every attempt: does it start within the time that a frame heard before reserves for others?"""
+import bisect, os, re, subprocess, sys
+os.chdir(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')); E = 'out/t/radio.elf'
+S = lambda n: subprocess.run(['python3', 'scripts/image.py', 'symbol', E, n], capture_output=True, text=True).stdout.strip()
+W = lambda *c: subprocess.run(['./wifi.sh', 'wl', *c], capture_output=True, text=True).stdout
+T = {True: [0, 0], False: [0, 0]}; since = []; heard = 0; M = 0x7fffff
+for _ in range(int(sys.argv[3]) if len(sys.argv) > 3 else 4):
+    o = W(f'call {S("beside")} {sys.argv[1]} {sys.argv[2]} 60 0x18023f', f'win {S("seen")} 2400'); m = re.search(r'\((\d+)\) after', o)
+    if not m: print('no answer'); break
+    w = [int(x, 16) for l in o.splitlines() if re.match(r'[0-9a-f]{8}: ', l) for x in l.split()[1:]]; r = [w[i:i + 4] for i in range(0, 4 * int(m[1]), 4)]
+    rx = sorted((t & M, d >> 16, c & 0xff) for a, t, c, d in r if a & 1 and not a & 2 and not c >> 31 and d >> 16 < 32768); heard += len(rx); ends = [x[0] for x in rx]
+    for a, t, c, d in r:
+        if a: continue
+        t &= M; i = bisect.bisect_left(ends, t); inside = any(e + dur > t + 10 for e, dur, k in rx[max(0, i - 12):i]); T[inside][0] += 1; T[inside][1] += c & 1
+        if i: since.append(t - ends[i - 1])
+n = T[True][0] + T[False][0]
+print(f'{heard} frames of others heard, {n} attempts, {T[True][0]} of them in time reserved by others; acknowledged: {100 * T[True][1] // max(T[True][0], 1)} % of those, {100 * T[False][1] // max(T[False][0], 1)} % of the rest')

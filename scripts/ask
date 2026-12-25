@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: ask MHZ [N [RATE [HALF-DB]]]  - starts our radio, sends N search requests and counts the answers
+cd "$(dirname "$0")/.."; S() { python3 scripts/image.py symbol out/t/radio.elf "$1"; }
+if [ -n "$VALUES" ]; then ./wifi.sh push "$VALUES"; V="wload 0x428000 $(basename "$VALUES")"; else V="winset 0x428000 0"; fi	# VALUES=file: register values that are loaded during the set-up
+[ -n "$KEEP" ] || scripts/bench "$V" "winset 0x42a000 0" "call rom_pool 0x430000 0x12000 0" "call radio_init" "call radio_allowed 20 0" "call radio_tune $1" 2>&1 | tail -2
+scripts/meter 1000 1; ./wifi.sh wl "call $(S ask) ${2:-5} ${3:-0x43} ${4:-7}" | tail -1
+./wifi.sh wl "win $(S asked) 8" | awk '{print "sent", strtonum("0x"$2)+0, "not finished", strtonum("0x"$3)+0, "last status", $4; getline x; }' 2>/dev/null
+./wifi.sh wl "win $(S asked) 8" "win $(S report) 32" "win 0x400804 1"

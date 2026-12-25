@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: MIT */
+/* Messages to and from the host. Received ones are handled in their buffer, one after the other; to send, take a buffer, fill it, send it. */
+#include "fw.h"
+#include "station.h"
+/* box 0: control messages, box 1: frames, 2 and 3: never seen anything there */
+enum { BOXES = 4, FRAMES = 1, RX = STATION_ROOM + 2, OTHER = 4, TX = 32, BLOCK = 256, BUNDLE = 15 };
+static struct desc rx[BOXES][RX], tx[TX + 1];
+static uint8_t rx_buf[RX][BUF] ALIGNED, rx_other[OTHER + 2][BUF] ALIGNED, tx_buf[TX + 1][BUF] ALIGNED;
+static uint32_t rx_at[BOXES], rx_first, tx_head, tx_ready, tx_tail;		/* tail...ready: with the hardware, ready...head: waiting */
+static uint16_t tx_len[TX + 1];
+static uint8_t rx_done[RX];						/* frames: finished, but an older one is not */
+uint32_t mbox_bundles;							/* the host understands them */
+uint32_t mbox_full;
+struct { uint32_t n, w[4][4]; } mbox_wrong;
+
+static uint32_t count(uint32_t box) { return box == FRAMES ? RX : box ? 1 : OTHER; }
+void mbox_init(void)
+{
+	put(MBOX_INT_ENABLE, 0);
+	for (uint32_t b = 0; b < BOXES; b++) {
+		uint32_t n = count(b);
+		for (uint32_t i = 0; i < n; i++) {
+			rx[b][i].buf = b == FRAMES ? rx_buf[i] : rx_other[b ? OTHER + b - 2 : i];
+			rx[b][i].next = &rx[b][(i + 1) % n];
+			rx[b][i].ctl = DESC_ROOM(BUF - 256) | DESC_OWN;
+		}
+		put(MBOX_RX_BASE(b), (uint32_t)&rx[b][0]);
+		put(MBOX_RX_CTL(b), MBOX_START);
+	}
+	for (uint32_t i = 0; i <= TX; i++) { tx[i].buf = tx_buf[i]; tx[i].next = &tx[(i + 1) % (TX + 1)]; tx[i].ctl = 0; }
+	put(MBOX_TX_BASE(0), (uint32_t)&tx[0]);
+	put(MBOX_TX_CTL(0), MBOX_START);
+}
+/*
+ * The next message from the host, or 0. It stays where it is until mbox_done(): frames until they are sent, nothing is copied. There is a buffer for every frame that the host has credit
+ * for; with fewer, messages get lost on the way without a word.
+ */
+uint8_t *mbox_get(uint32_t box, uint32_t *len, uint32_t *number)
+{
+	uint32_t i = rx_at[box];
+	struct desc *d = &rx[box][i];
+	barrier();
+	if (d->ctl & DESC_OWN || (box == FRAMES && (rx_done[i] || (i + 1) % RX == rx_first))) return 0;
+	*len = DESC_LEN(d->ctl); *number = i;
+	rx_at[box] = (i + 1) % count(box);
+	return d->buf;
+}
+static void again(uint32_t box, uint32_t i)
+{
+	rx[box][i].ctl = DESC_ROOM(BUF - 256) | DESC_OWN;
+	barrier();
+	put(MBOX_RX_CTL(box), MBOX_RESUME);
+}
+void mbox_done(uint32_t box, uint32_t number)
+{
+	if (box != FRAMES) { again(box, number); return; }
+	if (rx_first == rx_at[FRAMES] || rx_done[number]) {				/* must not happen */
+		if (mbox_wrong.n++ < 4) { uint32_t *w = mbox_wrong.w[mbox_wrong.n - 1]; w[0] = number; w[1] = rx_first; w[2] = rx_at[FRAMES]; w[3] = rx_done[number]; }
+		return;
+	}
+	rx_done[number] = 1;			/* a frame that is thrown away at once ends before older ones */
+	while (rx_first != rx_at[FRAMES] && rx_done[rx_first]) { rx_done[rx_first] = 0; again(FRAMES, rx_first); rx_first = (rx_first + 1) % RX; }
+}
+/*
+ * For each message the host needs an interrupt and some registers, 2-3 ms in all. So whatever comes up while it is still busy goes out together afterwards: the header of the
+ * first message says how many more follow, and the host reads them in one go. It takes the length of the first for all: only what is not longer can come along.
+ */
+void mbox_run(void)
+{
+	uint32_t n, most, i;
+	barrier();
+	while (tx_tail != tx_ready && !(tx[tx_tail].ctl & DESC_OWN)) tx_tail = (tx_tail + 1) % (TX + 1);
+	if (tx_tail != tx_ready || tx_ready == tx_head) return;
+	most = tx_len[tx_ready];
+	/* the driver gives all messages of a bundle to the endpoint of the first one (first byte). Those of endpoint 0 go alone: it only looks at the first whether there is more than credits */
+	uint32_t ep = *(uint8_t *)tx[tx_ready].buf;
+	for (n = 1; mbox_bundles && n <= BUNDLE; n++) { i = (tx_ready + n) % (TX + 1); if (i == tx_head || tx_len[i] > most || !ep || *(uint8_t *)tx[i].buf != ep) break; }
+	((uint8_t *)tx[tx_ready].buf)[1] |= (n - 1) << 4;
+	for (i = n; i--;) tx[(tx_ready + i) % (TX + 1)].ctl = DESC_OWN | DESC_END | most;
+	barrier();
+	tx_ready = (tx_ready + n) % (TX + 1);
+	put(MBOX_TX_CTL(0), MBOX_RESUME);
+}
+/* buffers that are free; idle: the host has fetched everything */
+uint32_t mbox_free(void) { mbox_run(); return (tx_tail + TX - tx_head) % (TX + 1); }
+uint32_t mbox_idle(void) { mbox_run(); return tx_tail == tx_head; }
+/* a buffer for a message; waits for the host if all are full */
+uint8_t *mbox_room(void)
+{
+	while ((tx_head + 1) % (TX + 1) == tx_tail) { mbox_run(); mbox_full++; }
+	return tx[tx_head].buf;
+}
+void mbox_send(uint32_t len)
+{
+	tx_len[tx_head] = (len + BLOCK - 1) & -BLOCK;			/* the host reads whole blocks */
+	tx_head = (tx_head + 1) % (TX + 1);
+	mbox_run();
+}

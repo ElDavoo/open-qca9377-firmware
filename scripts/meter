@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: meter [MS [N]]  - good frames, bad ones, beacons and busy time, N times MS milliseconds
+cd "$(dirname "$0")/.."
+SY() { python3 scripts/image.py symbol out/t/radio.elf "$@"; }
+L=$(SY listen); H=$(SY heard); N=${2:-1}
+set -- "${1:-2500}"; C=""; ./wifi.sh wl "call $(SY receive_start) 0x180237" > /dev/null
+for i in $(seq $N); do ./wifi.sh wl "win 0x180f4 2" "call $L $1" "win $H 68" "win 0x180f4 2" | awk '/^00/{for(i=2;i<=NF;i++)a[k++]=strtonum("0x"$i)} END{printf "good %d bad %d beacons %d strongest %d busy %.1f%%\n", a[66]-a[67], a[67], a[34], a[68], 100*(a[70]-a[0])/(a[71]-a[1])}'; done

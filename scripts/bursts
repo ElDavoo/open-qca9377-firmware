@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: bursts [MS]  - what else is on the channel? Collects false detections into bursts (gaps below 150 us) and shows length, distance, strength and the strongest rhythm"""
+import cmath, os, re, subprocess, sys
+os.chdir(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')); ms = int(sys.argv[1]) if len(sys.argv) > 1 else 1500
+S = lambda n: subprocess.run(['python3', 'scripts/image.py', 'symbol', 'out/t/radio.elf', n], capture_output=True, text=True).stdout.strip()
+o = subprocess.run(['./wifi.sh', 'wl', f'call {S("everything")} {ms} 0x18033f'], capture_output=True, text=True).stdout; m = re.search(r'\((\d+)\) after', o)
+if not m: sys.exit(o[:200])
+n = int(m[1]); o = subprocess.run(['./wifi.sh', 'wl'] + [f'win {0x443000 + a:#x} 1024' for a in range(0, n * 16, 4096)], capture_output=True, text=True).stdout
+w = [int(x, 16) for l in o.splitlines() if re.match(r'[0-9a-f]{8}: ', l) for x in l.split()[1:]]
+r = sorted((w[i + 1], w[i + 3] & 0xff) for i in range(0, 4 * n, 4) if w[i] & 1); B = []
+for t, s in r:
+    s = s if s < 128 else 0
+    if B and t - B[-1][1] < 150: B[-1][1] = t; B[-1][2].append(s)
+    else: B.append([t, t, [s]])
+B = [b for b in B if len(b[2]) > 2]
+if not B: sys.exit(f'{n} events, no bursts')
+span = r[-1][0] - r[0][0]; L = sorted(b[1] - b[0] for b in B); G = sorted(y[0] - x[0] for x, y in zip(B, B[1:])) or [0]; q = lambda v, p: v[int(p * (len(v) - 1))]
+print(f'{n} events, {len(B)} bursts in {span / 1e3:.0f} ms, {100 * sum(L) // max(span, 1)} % of the time; length us: {q(L, .1)} {q(L, .5)} {q(L, .9)}; start to start us: {q(G, .1)} {q(G, .5)} {q(G, .9)}; strength {sorted(max(b[2]) for b in B)[len(B) // 2]} dB')
+P = []; T = 400.
+while T < 120000: P.append((abs(sum(cmath.exp(2j * cmath.pi * b[0] / T) for b in B)) / len(B), T)); T *= 1 + min(.004, T / (4 * span))
+P.sort(reverse=True); out = []
+for a, T in P:
+    if all(abs(T / u - 1) > .03 for _, u in out): out.append((a, T))
+    if len(out) == 5: break
+print('rhythm (1 = perfect):', ' '.join(f'{T / 1000:.2f} ms: {a:.2f}' for a, T in out), f'; chance level {1.7 / len(B) ** .5:.2f}')
+for b in B[:12]: print(f'  at {(b[0] - B[0][0]) / 1000:8.2f} ms, {b[1] - b[0]:5} us, up to {max(b[2])} dB')

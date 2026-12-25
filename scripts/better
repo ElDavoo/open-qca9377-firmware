@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: better [-t ROUNDS] [-s SECONDS] SETTING...   - while connected: do other register values hear the access point better? SETTING: ADDRESS=VALUE[,ADDRESS=VALUE...]. Each is
+compared with what is there now, in turns, by its beacons (9.8 per second): how many arrive and how many dB over the noise. After each change the
+baseband is started again (0x1a20c): without that a new gain leaves it deaf"""
+import os, re, subprocess, sys, time
+os.chdir(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')); a = sys.argv[1:]; T, S = 4, 1.0
+while a and a[0] in ('-t', '-s'):
+    if a[0] == '-t': T = int(a[1])
+    else: S = float(a[1])
+    a = a[2:]
+def wl(*c):
+    r = {}
+    for l in subprocess.run(['./wifi.sh', 'wl', 'try', *c], capture_output=True, text=True).stdout.splitlines():
+        m = re.match(r'([0-9a-f]{8}): (.*)', l)
+        if m:
+            for i, x in enumerate(m[2].split()): r[int(m[1], 16) + 4 * i] = int(x, 16)
+    return r
+Q = int(subprocess.run(['python3', 'scripts/image.py', 'symbol', 'out/fw.elf', 'station_beacons'], capture_output=True, text=True).stdout, 16)
+def read(): r = wl(f'win {Q:#x} 2'); return r.get(Q, 0), r.get(Q + 4, 0)
+for x in a:
+    new = {int(k, 16): int(v, 16) for k, v in (y.split('=') for y in x.split(','))}; old = wl(*[f'win {k:#x} 1' for k in new]); n = [0, 0]; d = [0, 0]; t = [0.0, 0.0]; lost = 0
+    try:
+        for i in range(2 * T):
+            w = (i + 1) // 2 & 1; wl(*[f'winset {k:#x} {(new if w else old)[k]:#x}' for k in new], 'winset 0x1a20c 0', 'winset 0x1a20c 1'); time.sleep(.3)
+            b = read(); u = time.time(); time.sleep(S); e = read(); r = wl(*[f'win {k:#x} 1' for k in new]); lost += any(r.get(k) != (new if w else old)[k] for k in new); t[w] += time.time() - u; n[w] += e[0] - b[0]; d[w] += e[1] - b[1]
+    finally: wl(*[f'winset {k:#x} {old[k]:#x}' for k in new], 'winset 0x1a20c 0', 'winset 0x1a20c 1')
+    s = [d[w] / n[w] if n[w] else 0 for w in (0, 1)]
+    print(f'{x[:60]:60} now {n[0] / t[0]:4.1f}/s {s[0]:5.1f} dB   changed {n[1] / t[1]:4.1f}/s {s[1]:5.1f} dB   {"" if not n[1] else f"{s[1] - s[0]:+.1f}"}{f"   NOT VALID: {lost} of {2 * T} times something else changed the registers" if lost else ""}', flush=True)

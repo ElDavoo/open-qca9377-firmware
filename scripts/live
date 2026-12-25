@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: live [-t ROUNDS] ADDRESS=VALUE[/MASK]...   - while connected: does another register value receive bundles better? This computer sends a steady stream of pings, the setting
+changes every half second between what is there now and the given one. For each: bundles of 40 and 20 MHz whose first frame was good, bad"""
+import os, re, subprocess, sys, time
+os.chdir(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')); a = sys.argv[1:]; T = 10
+if a[:1] == ['-t']: T = int(a[1]); a = a[2:]
+def wl(*c):
+    r = {}
+    for l in subprocess.run(['./wifi.sh', 'wl', 'try', *c], capture_output=True, text=True).stdout.splitlines():
+        m = re.match(r'([0-9a-f]{8}): (.*)', l)
+        if m: r[int(m[1], 16)] = [int(x, 16) for x in m[2].split()]
+    return r
+sym = lambda n: int(subprocess.run(['python3', 'scripts/image.py', 'symbol', 'out/fw.elf', n], capture_output=True, text=True).stdout, 16)
+A = ['adb', '-s', os.environ['ANDROID_SERIAL'], 'shell']; ip = re.search(r'(\d+\.\d+\.\d+\.\d+)/', subprocess.run(A + ['ip -4 -br addr show dev wlan0'], capture_output=True, text=True).stdout)
+if not ip: sys.exit('not connected')
+new = {}
+for x in a:
+    r, v = x.split('='); v, _, k = v.partition('/'); r = int(r, 16); k = int(k, 16) if k else 0xffffffff; old = wl(f'win {r:#x} 1')[r][0]; new[r] = (old, old & ~k | int(v, 16) & k)
+Q = sym('station_quality'); p = subprocess.Popen(['ping', '-q', '-i', '0.004', '-s', '1400', '-c', '100000', ip[1]], stdout=subprocess.DEVNULL)
+total = [[0] * 4, [0] * 4]
+def read(): r = wl(f'win {Q:#x} 4'); return r[Q] if Q in r else sum(r.values(), [])
+try:
+    for i in range(2 * T):
+        w = i & 1
+        if new: wl(*[f'winset {r:#x} {v[w]:#x}' for r, v in new.items()])
+        b = read(); time.sleep(.5); e = read(); total[w] = [t + y - x for t, x, y in zip(total[w], b, e)]
+finally:
+    p.kill()
+    if new: wl(*[f'winset {r:#x} {v[0]:#x}' for r, v in new.items()])
+for w, n in enumerate(('as it is', 'changed ')):
+    g20, b20, g40, b40 = total[w]; print(f'{n}: 40 MHz good {g40}, bad {b40} ({100 * b40 / max(1, g40 + b40):.0f} %)   20 MHz good {g20}, bad {b20} ({100 * b20 / max(1, g20 + b20):.0f} %)')

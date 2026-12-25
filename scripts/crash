@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: crash  - the ROM's record of a crash: reason, program counter, functions on the stack
+cd "$(dirname "$0")/.."; P=$(./wifi.sh wl "win 0x400804 1" | awk '{print $2}'); [ "$P" = 00000000 ] && { echo "no crash"; exit; }
+./wifi.sh wl "win 0x$P 60" > /tmp/crash; head -2 /tmp/crash; python3 scripts/where.py $(sed 's/^[^:]*://' /tmp/crash | grep -oE '\b[04c8]09[0-9a-f]{5}\b' | awk '!s[$0]++') | grep -v ' -$'

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: away SECONDS SCRIPT [FILE...]  - like "wifi.sh lab", but the tablet is only connected by Wi-Fi: it runs SCRIPT alone, then returns
+# ANDROID_SERIAL may have an old port, the new one is written to /tmp/wifi-serial
+[ -e /tmp/wifi-serial ] && export ANDROID_SERIAL=$(cat /tmp/wifi-serial)
+cd "$(dirname "$(realpath "$0")")/.."; T=/data/local/tmp/wifi; S=$1; shift; mkdir -p private
+adb shell "mkdir -p $T; rm -f $T/away.log"; adb push -q kmod/wifilab.ko out/wl lab/away.sh "$@" $T/ >/dev/null; adb shell "cd $T; chmod 755 wl away.sh; setsid nohup ./away.sh $(basename "$1") $S >/dev/null 2>&1 &"
+sleep 12; for i in $(seq 90); do sleep 4; P=$(adb mdns services 2>/dev/null | grep -oE "${ANDROID_SERIAL%:*}:[0-9]+" | tail -1); [ -n "$P" ] && { adb connect $P >/dev/null 2>&1; export ANDROID_SERIAL=$P; }; timeout 8 adb shell "tail -1 $T/away.log" 2>/dev/null | grep -q '^end' && break; done
+timeout 20 adb shell "cat $T/away.log" | tee private/away.log
+echo $ANDROID_SERIAL > /tmp/wifi-serial

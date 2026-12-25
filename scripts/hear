@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: hear  - listens 3 x 0.9 s with the radio as it is: good frames, bad ones, by type
+cd "$(dirname "$0")/.."
+SY() { python3 scripts/image.py symbol out/t/radio.elf "$@"; }
+./wifi.sh wl "call $(SY receive_start) 0x180237" "call $(SY listen) 900" "win $(SY heard) 68" "win $(SY good) 32" "call $(SY listen) 900" "win $(SY heard) 68" "win $(SY good) 32" "call $(SY listen) 900" "win $(SY heard) 68" "win $(SY good) 32" "win 0x180ec 4" "win 0x19e1c 1" > /tmp/hear.txt 2>&1
+python3 - <<'E'
+import re
+b = []; n = 0
+for l in open('/tmp/hear.txt'):
+    m = re.match(r'([0-9a-f]{8}): (.*)', l)
+    if m: b += [int(x, 16) for x in m[2].split()]
+for i in range(3):
+    h, g = b[i * 100:i * 100 + 68], b[i * 100 + 68:i * 100 + 100]
+    T = {f'{["mgmt","ctrl","data","ext"][k & 3]}{k >> 2}': v for k, v in enumerate(h[:64]) if v}
+    print(f'complete {h[64]} bad {h[65]} strongest {h[66]}  ', T, 'OFDM', {k: v for k, v in enumerate(g[:16]) if v}, 'CCK', {k: v for k, v in enumerate(g[16:]) if v})
+print('counters', [hex(x) for x in b[300:305]])
+E

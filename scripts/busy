@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: busy [MS [N]]  - share of the time in which the receiver found the channel busy, from the MAC's counters (no program of ours needed)
+cd "$(dirname "$0")/.."; C="win 0x180f4 2"; set -- "$C" "${1:-700}" "${2:-3}"
+W="'$C'"; for i in $(seq $3); do W="$W 'wait $2' '$C'"; done
+eval ./wifi.sh wl $W | awk '/^0/{b=strtonum("0x"$2); t=strtonum("0x"$3); if(n++) printf "%.1f%% ", 100*(b-ob)/(t-ot); ob=b; ot=t} END{print ""}'

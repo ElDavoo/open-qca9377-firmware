@@ -1,0 +1,255 @@
+# How the QCA9377 Wi-Fi chip works
+
+Notes from writing a firmware for the Wi-Fi half of the Qualcomm QCA9377 (hw1.1, target version `0x05020001`), connected by SDIO in a Samsung Galaxy Tab A 10.1 (2016). There is no public
+data sheet. All of this was found by reading registers, by watching what the original firmware writes, and by trying things out. Where something is a guess, it says so.
+
+If you know Linux's `ath9k`: **the MAC and the baseband are the ones of the AR9300 family**, at the addresses of `ath9k` plus `0x10000`. `reg.h` and `ar9003_phy.h` of that driver are
+the best documentation there is. The host interface is the one of `ath10k`.
+
+Contents: [the processor](#the-processor) · [memory map](#memory-map) · [starting](#starting) · [mailboxes](#mailboxes-the-way-to-the-host) · [host protocol](#host-protocol) ·
+[setting up the radio](#setting-up-the-radio) · [receiving](#receiving) · [the channel is busy](#the-channel-is-busy) · [sending](#sending) · [encryption](#encryption) · [bundles](#bundles-802-11n) · [power](#transmit-power) ·
+[addresses](#addresses-and-filters) · [Bluetooth](#sharing-with-bluetooth) · [traps](#traps) · [not understood](#not-understood-yet)
+
+## The processor
+
+- Xtensa, little endian, windowed calls, about 174 MHz (`ccount` against the microsecond clock at `0x1054`). No floating point, no cache that matters.
+- **An odd address stops it.** Loads and stores of 32 bits need addresses divisible by four; a compiler that sees a cast from `uint8_t *` believes you.
+- Constants come through `l32r` in absolute mode: one 256 KB window for all of them. The ROM's are at `0x980000`, ours have to be in the same window behind them. `-Wl,--no-relax` is a must.
+- The firmware is not signed. It is loaded into RAM at every start, so nothing that is tried here can break the chip.
+- Large parts of the original are in the ROM (`0x910000`-`0x97afff`): plain C, called through tables of pointers in RAM (`0x407e84`-`0x4085d0`), so that a firmware can replace single functions.
+
+## Memory map
+
+| Address | What |
+|---|---|
+| `0x400000`-`0x414800` | data of the ROM: tables, its stack (around `0x40ead8`), board data (pointer at `0x40a2e0`) |
+| `0x400800` | "host interest": words for the host, see `targaddrs.h` of ath10k. `0x400804`: record of the last crash |
+| `0x414800`-`0x450000` | free for us |
+| `0x450000`-`0x498000` | 288 KB that belong either to data or to the program, see below. After the start they are the program's: writes here vanish, DMA into it too, without an error |
+| `0x910000`-`0x97afff` | ROM |
+| `0x980000`- | RAM for the program, first the constants of the ROM |
+| `0x1000`- | clocks, resets, `0x1054`: microseconds |
+| `0x5000`, `0x6000`-`0x63ff`, `0x7400` | power supply, analogue part |
+| `0xf000`-`0xf2ff` | exchange with Bluetooth: "MCI", in ath9k at `0x1800` |
+| `0x10000`-`0x11fff` | DMA, queues for sending |
+| `0x17000` | routing of received frames to rings |
+| `0x18000`-`0x188ff` | protocol part of the MAC |
+| `0x19800`-`0x1a7ff` | baseband |
+
+**Shared memory.** Nine blocks of 32 KB are seen either at the end of the program memory or at `0x450000`. The function `0x914d60` of the ROM gets the end of the program and gives what is left to the data (registers `0x824`, 6 bits, and
+`0x3a064`, 3 bits). A program that ends before `0x9f0000` can have all of them.
+
+Pins: `0x5000` state, `0x5004` set, `0x5008` clear, `0x5068 + 4n` setting. Pin 20 is constantly high with the original firmware; it does nothing for the reception, probably it is the line that wakes the tablet.
+
+Reading `0x198e4`-`0x19bfc` gives echoes, reading from `0xd5c0` on blocks the window of the host until the chip is switched off.
+
+## Starting
+
+The boot loader in the ROM speaks BMI (`bmi.c` of ath10k). The file for the driver is a container; the part with the program consists of segments with an address each, compressed or not.
+`scripts/image.py` takes one apart and puts ours in. The host first runs a small program ("otp") that copies the calibration of this very chip out of its one-time memory; that part is
+still the closed one.
+
+Resets, `0x1000`: bit 6 the analogue part, bit 7 the exchange with Bluetooth. The bits are cleared to release it.
+
+## Mailboxes, the way to the host
+
+Four mailboxes with a ring of descriptors in each direction. A descriptor is `{ control, buffer, next }`; control bit 31: belongs to the hardware, 30: end of the message, room in the bits 12
+and up, length below. After giving back descriptors, a write to the control register of the ring makes the hardware look again.
+
+- Control messages (WMI, set-up) come in **mailbox 0, data frames in mailbox 1**. Everything to the host goes through mailbox 0.
+- The host pads to blocks of 256 bytes.
+- **A credit is a buffer.** The host writes as many messages as it has credits, several in one go. If there are fewer buffers, messages vanish. The driver sometimes says
+  `tx overflow interrupt error`, often nothing.
+- **Never give the host more than 20 credits of 1792 bytes at once.** It puts up to 32 messages into one transfer. A transfer has to end at the end of the mailbox's address range, so the driver begins that much before the end. Mailbox 1 has
+  36 KB, 32 messages are 56 KB: it begins in the range of mailbox 0, and all these frames arrive there. (This is a fault of Linux's `ath10k_htc_send_bundle_skbs()`, seen in 7.3.)
+
+### Bundles
+
+For every single message the host needs an interrupt and reads some registers: 2-3 ms. So several should go together. In the header of the first message (HTC, 8 bytes) the upper half of the
+second byte says how many more follow. The host takes the length of the *first* one, rounded up to 256, for all; so nothing longer may follow, and shorter ones are padded in the descriptor.
+At most 16, together 32 KB. **All have to be for the same
+endpoint**: the driver looks only at the first one's, and an answer to a command that comes along with data frames ends up nowhere. Our way: what comes up while the host is reading goes out together afterwards. 20 us instead of 2800 per frame.
+
+### Credits for data frames
+
+By default the driver wants a report for every frame, and does not count credits for frames. With bit 17 of `hi_acs_flags` (`0x4008c0`, `HI_ACS_FLAGS_SDIO_REDUCE_TX_COMPL_FW_ACK`) set
+before it connects, it counts, gets credits back in bulk (HTT message `0x0f`, number in the upper 16 bits) and only wants reports for frames with bit 15 in their flags (logging in and out).
+
+## Host protocol
+
+WMI in the TLV variant, HTT 3. Numbers and layouts are in `wmi-tlv.h` and `htt.h` of ath10k. What a minimal firmware has to do for a connection:
+
+| Host | Firmware |
+|---|---|
+| `INIT` | `READY` with the address, `SERVICE_READY` before it |
+| `START_SCAN` | events: started, on another channel, finished; frames as `MGMT_RX` |
+| `VDEV_CREATE`, `VDEV_START` | tune, `VDEV_START_RESP`. The channel comes with the power that is allowed there |
+| `PEER_CREATE` | HTT `PEER_MAP` with a number for the station. The driver waits 3 s for it |
+| HTT `TX_FRM` | send; with checksums of TCP and UDP to be completed if the flags say so |
+| `VDEV_INSTALL_KEY` | `VDEV_INSTALL_KEY_COMPLETE` |
+| `PEER_ASSOC`, `VDEV_UP` | - |
+| `VDEV_STOP` | `VDEV_STOPPED` |
+
+Received data goes up as HTT `RX_IND`: 802.11 frame, decrypted, without the header and check value of the encryption, behind 76 bytes of description.
+
+## Setting up the radio
+
+The ROM has it all: reset of the MAC (`0x9398c0`), register values for the band, tuning, calibration. What it does not say:
+
+- **Calibration only runs from the second call on.** Tune twice after the start.
+- Its calibration of the receive filter switches the antenna off and leaves it like that.
+- After changing values of the gain control the baseband has to be restarted: `0x1a20c` = 0, then 1.
+- `0xf0ac` and `0xf148` have to be set before anything is heard, see [Bluetooth](#sharing-with-bluetooth).
+- With the ROM's values the receiver is deaf above gain step 48 of 53 (limit in the lowest bits of `0x19e44`). Probably because the last stage of the preamplifier belongs to Bluetooth.
+- **`0x19e20` = `0x0a6bbbce` on 2.4 GHz** (in ath9k `AR_PHY_CCA_CTRL_0`). The ROM's tables leave `0x0a6803ce` there, and with that the beacons of our access point are 9 dB weaker: 1 to 3 Mbit/s instead of 60 in a bad hour. It is in
+  no table, the closed firmware sets it while it runs. `0x19e6c` = 4 (instead of `0x24`) goes with it, about 1 dB or nothing.
+- The ROM's tables are for an earlier revision of the chip. The closed firmware has newer ones in its data, simple lists of (register, value); `scripts/tables.py` finds them by their shape: gain of the receiver (`0x1a000`-`0x1a1fc`), analogue
+  part (`0x6000`-`0x7414`), baseband (`0x19800`-`0x1a7e0`), gain of the transmitter (table behind `0x1a7f0` address, `0x1a7f4` data). Without them 13 % of the packets get lost and hardly any data gets through.
+
+The control register of the calibrations is `0x1a2c4`, in ath9k `AR_PHY_AGC_CONTROL`: bit 0 gain, 1 noise floor, 11 offset, 15 `ENABLE_NF`, 16 filter, 17 `NO_UPDATE_NF`, 19 carrier leak, 20
+peak detector.
+
+## Receiving
+
+Rings of pointers to buffers. The hardware writes a description into the buffer, whose parts can be placed anywhere: attention, frame start, packet start, end, radio start, radio end, a
+copy of the header, the frame. Their bits are the ones of `rx_desc.h` in ath10k.
+
+- `0x10200`: rings, `0x102e0 + 4n`: how far we are, `0x102c0 + 4n`: on. `0x17024 + 4n`: which frames go to which ring.
+- Attention bit 30: wrong checksum, bit 31: complete. The length includes the 4 bytes of the checksum.
+- `radio_start[4] & 0xff`: signal over noise in dB. `radio_end[16]`: time in microseconds. `radio_end[18] >> 8 & 0xff`: error of the baseband, numbers as in ath9k (`0x11` OFDM timing, `0x19`
+  CCK timing); these only come with bit 8 of the filter `0x1803c`.
+- Control frames (acknowledgements) are only in the copy of the header.
+- 32 buffers are enough for 40 Mbit/s, 16 are not even for a tenth of that when the processor has to decrypt.
+
+## The channel is busy
+
+This cost most of the time, and was the difference between "connects sometimes" and "works".
+
+**A noise floor has to be loaded into the baseband.** "Busy" is measured against it. Without one the signal (`0x1806c` bit 11: clear) flickers, 20,000 to 40,000 changes per second. Then
+
+- it says "free" in the middle of other people's frames, and we talk into them,
+- in silence it says "busy" now and then, and the 40 us of silence before sending never come together: we waited for up to 90 ms.
+
+Next to a busy access point 34 to 97 % of the packets got lost like that; with a noise floor none of 300. How to load one (`ath9k_hw_loadnf`): value in half dBm into the lowest 9 bits of
+`0x19e1c`; clear bits 15 and 17 of `0x1a2c4`; set bit 1, which clears itself. **Only while the receiver is running**, otherwise nothing happens. Whether it worked is visible in bits 20-28 of
+`0x19e1c`, which then show it in dBm. With our gain -104 dBm is right: from -108 on everything counts as busy, at -96 weak stations get lost.
+
+**Thresholds.** The receiver starts on anything that looks like the beginning of a frame, and is deaf until it notices. After each of these the MAC waits for `EIFS`, 362 us, while others
+wait for 30 to 100. So with much interference we never get a turn. `0x19810` bits 1-7 (power of the cyclic prefix) and `0x19e10` bits 12-17 (first step of the signal) decide how picky it
+is. The hardware counts the errors: `0x1812c` those chosen in `0x18130`, `0x18134` those in `0x18138` (bit = number of the error). `radio_adapt()` follows them ten times per second.
+
+| `0x19810` | `0x19e10` | false starts per second | beacons of 9.8 |
+|---|---|---|---|
+| 4 (ROM) | 4 (ROM) | 2552 | 9.8 |
+| 4 | 12 (original firmware) | 918 | 9.8 |
+| 20 | 8 | 256 | 9.8 |
+
+## Sending
+
+A queue gets the address of a descriptor of 64 words (`struct tx` in `fw/transmit.h`):
+
+| Word | Meaning |
+|---|---|
+| 0 | list of parts, one for each frame: `{ address of a piece, next part, kind << 16 \| length, number, next part again }`. A piece is `{ address of the bytes, length, next, 0 }`. Kind: `0x0c03` as it is, `0x0413` a frame that the hardware completes, see [encryption](#encryption), `0x041f` the same with TCP (probably: calculates the checksum) |
+| 1 | key record, first word kind << 16: 7 open, 6 CCMP. **Without a record the queue stands still** |
+| 2 | queue << 12 \| sequence number of the first frame |
+| 3, 4 | which frames are in it: bit n = first number + n |
+| 5, 6 | packet number of the first frame for the encryption, 48 bits |
+| 9, 10 | the same as 3 and 4 |
+| 13 | power in half dB << 26 \| 1 << 19 encrypted \| 1 << 16 nobody answers \| 1 << 15 bundle \| 1 << 5 an answer is expected |
+| 14 | frame control << 16 \| `0x8000` |
+| 15, 16 | traffic class << 16, or `0xffff0000`: none; `0xffffffff` |
+| 18, 19 | `0x10000000`; 19 is `0x13000000` for bundles |
+| 20 | attempts: first series << 16, second << 20; channel widths of the first << 24, of the second << 28 (bits: 20, 40, 80, 160 MHz) |
+| 21-24 | first series, 20 MHz: half dB << 20 \| 1 << 16 (antenna) \| microseconds; rate << 24; symbols << 20 \| bytes with checksum; frames << 16 \| 1 if OFDM. HT: bit 30 of the first word, bit 28 short guard interval; the lower half of the last one is the smallest distance of two frames in units of 4 bytes |
+| 25-36 | first series, 40, 80, 160 MHz |
+| 37-52 | second series, the same |
+| 53 | **address for the report**; 0 ends in a bus error |
+| 54, 55 | `0x80000000`, 8 |
+
+Rates: `0x43` 1, `0x42` 2, `0x41` 5.5, `0x40` 11 Mbit/s; OFDM `3` 6, `7` 9, `2` 12, `6` 18, `1` 24, `5` 36, `0` 48, `4` 54; `0x80 | MCS` HT; `0xc0 | (streams - 1) << 4 | MCS` VHT.
+
+The report has 32 words: 0-7 time of each attempt (23 bits, microseconds, start of the frame); **16 bit 31: everything arrived**, bits 0-11 the number that the answer begins with, 17 and 18: a bit for
+each frame from there on; 21 bit 0: there was an answer; 27: bit 31 finished, bits 24-27 number of attempts.
+
+Queue registers, `q` = 0-9: `0x10800 + 4q` start, `0x10840` busy, `0x10880` stop (has to be written back to 0), `0x109c0 + 4q` = `0xa00`, `0x11000 + 4q` = `1 << q`, `0x11040 + 4q` =
+slots before sending << 20 | largest random number << 10 | smallest, `0x11080 + 4q` = `0x8200a`, `0x11100 + 4q` = `0x01001002`.
+
+**Bit 12 of the last one makes the random pause grow after a failure.** Without it all eight attempts are over in 2 ms, and whatever disturbed the first disturbs them all: one frame in nine
+was lost, now one in a thousand.
+
+Slow is not safe: with interference that we do not hear, 6 Mbit/s loses more than 24, because the frame is longer on the air. So the rate is chosen by what was acknowledged, not by falling
+back to slower ones.
+
+## Encryption
+
+The hardware does CCMP in both directions, at any speed. In software it takes this processor 1.2 ms per frame of 1500 bytes.
+
+The **key record** has 14 words and lies anywhere in memory: `{ 6 << 16, receiver (6 bytes), sender (6 bytes), key (16 bytes), 0... }`, everything in the order of the bytes on the air.
+
+**Sending.** The frame in memory has a header of 24 bytes, no field for the traffic class, no room for anything. Its "protected" bit has to be set already, or the other side cannot decrypt it.
+The hardware inserts the traffic class (2 bytes), the CCMP header (8) and appends the check value (8). The length in the list of parts counts all that, but not the checksum.
+
+**Receiving.** The hardware finds the key in a table, `0x1867c` its address, `0x18680` places (128), `0x18684` how many to look at (16), `0x18688` = `0x600000`. An entry is `{ first 4 bytes of the sender,
+last 2 bytes | key number << 16 | group << 18 | 1 << 31, address of the key record }`. Its place, or one of the next 16 behind it:
+
+    v = last 2 bytes << 9 | key number << 5 | group << 4
+    v = (v & 0xffff) + (v >> 16)
+    place = (v ^ v >> 8) & 127
+
+With each frame it says what it did: the first word of the frame start has the kind of encryption (bits 28-31) and the place in the table (0-10), the attention bits 3 and 4 mean that it found no key, 29
+that the check value was wrong. Headers and check value are still in the frame. Before trusting it, compare the place with the key that you expect.
+
+After a change of the key there are still frames in the ring that were decrypted with the old one: with their high packet numbers they would lock out all new ones. Throw them away.
+
+## Bundles (802.11n)
+
+**Receiving** works by itself: the hardware splits them and answers for all. Only the first frame says something about rate and strength (attention bit 0). What was sent again comes later, so the check of the packet
+numbers has to wait until the frames are sorted. The driver lets Linux do both if the firmware sends HTT `SEC_IND` (`0x0b`, kind 6 | `0x80`) after installing the key, and gives traffic class and packet number with
+each `RX_IND`. Linux also answers when the access point wants to begin with bundles.
+
+**Sending** is the business of the firmware: ask (`ADDBA`), wait for the answer, then send up to 64 numbers from the oldest one that is missing. In a bundle each frame has 4 bytes in front of it and is filled up to a multiple of 4,
+except for the last. The hardware does that; for the length in the descriptor you have to calculate it. All frames have consecutive packet numbers in the way of their sequence numbers, so a frame keeps its own when it is sent
+again. The original sends 20 frames in 3.5 ms.
+
+**40 MHz**: mode 7 and the middle of both channels for the ROM's function. It is not optional: if the driver has said that it can do it, the access point uses it, and with a receiver of 20 MHz these frames do not even show up as errors.
+
+## Transmit power
+
+- The descriptor wants half dB (dBm with this board). The ROM works out a table per rate from the board data at `0x40a310`: 16 bits each, 11b long, OFDM, HT.
+- Its function for everything (`0x94cc24`) crashes, because it reads a 16 bit value at an odd address. The parts it calls work: see `power()` in `fw/radio.c`.
+- The closed loop needs the temperature every two seconds.
+- Limits: what the board can do (19 dBm at 1 Mbit/s, 18 at 6, 16 at MCS7 here), and what the host allows for the channel. **Without a limit from the host this firmware sends nothing.**
+- `0x180e8`: power of the acknowledgements that the hardware sends itself.
+
+## Addresses and filters
+
+- `0x18000`, `0x18004` (lower half): our address. `0x18008`, `0x1800c`: address of the access point, and our number in its network << 16.
+- `0x180e0`, `0x180e4`: which bits of the address count. After a reset 0: then **the hardware acknowledges frames for anybody**. Has to be all ones before the receiver is switched on.
+- `0x1803c`: filter, the bits of ath9k's `AR_RX_FILTER`.
+- `0x18084`: for how long others have reserved the channel (NAV).
+
+## Sharing with Bluetooth
+
+Bluetooth is a second, separate computer on the same chip, with its own ROM and its own line to the host. Both use one antenna and one preamplifier. They exchange short messages through a unit
+that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
+
+- `0xf0ac` = `0x1f6d` (2.4 GHz) or `0x81d6d` (5 GHz) and `0xf148` = `0x12080003` say who shares what. Without them we are deaf.
+- `bluetooth_share()` does the whole conversation: clean the line, wake the other side, take the preamplifier (`LNA_TRANS`). Bluetooth answers. The firmware does not use it yet: reception
+  works without, and the higher gain that it should make possible stays silent.
+- `0x18120` bit 20 (`BT_ANT_PREVENT_RX`): the MAC does not receive while Bluetooth has the antenna.
+
+## Traps
+
+- After a firmware has been taken over in the middle of its work, `0x10880` still says "stop" for all queues.
+- If the chip does not answer any more (`-16`), switching the SDIO host off and on brings it back (`t/powercycle.sh`). No restart of the tablet is needed.
+- A computer next to the antenna is no measuring device for power: its receiver is overloaded. Acknowledgements of an access point some rooms away are.
+- Measure two settings in turns of a few frames (`scripts/compare`). The air changes within seconds; one after the other shows the air, not the setting.
+
+## Not understood yet
+
+- 5 GHz: the ROM's values give 420 broken frames per second and no beacon, the original's give silence.
+- Gain above step 48, see above.
+- The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.
+- About 300 register values that the original sets differently from the ROM: most make no measurable difference.
+- Words 7, 8, 11, 12 and 56-63 of the send descriptor.

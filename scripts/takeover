@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: takeover save       - after scripts/listen: keeps our program and its memory (out/state.bin)
+#        takeover MHZ        - Android connected with the original firmware on MHZ: our test bench replaces it, the radio stays as the original left it.
+# Shows whether a fault lies in our receiving or in our setting up. Afterwards "wifi.sh lab" or "wifi.sh android" starts afresh.
+cd "$(dirname "$(realpath "$0")")/.."; X=${CROSS:-out/toolchain/bin/xtensa-qca-elf-}
+if [ "$1" = save ]; then ./wifi.sh wl "wdump 0x400000 0x48000 state.bin"; cp out/t/radio.elf out/state.elf; exit; fi
+${X}gcc -Os -std=gnu17 -ffreestanding -fno-builtin -fno-jump-tables -mlongcalls -nostdlib -Wall -Wextra -T takeover/link.ld -Wl,--gc-sections,--no-relax -o out/hold.elf takeover/hold.c -lgcc || exit 1
+python3 - <<'P'
+import sys; sys.path.insert(0, 'scripts'); import image
+for f, n in (('out/hold.elf', 'hold'), ('out/state.elf', 'bench')):
+    for a, b in image.elf(open(f, 'rb').read())[1]:
+        if a < 0x400000 or a >= 0x980000: open(f'out/{n}_{a:x}.bin', 'wb').write(b)
+P
+./wifi.sh push out/hold_*.bin out/bench_*.bin
+adb shell 'echo 1 > /sys/module/wifilab/parameters/hold'		# or the ROM's driver restarts the chip after half a minute without answers
+C=(); for f in out/hold_*.bin; do a=${f##*_}; C+=("wload 0x${a%.bin} $(basename $f)"); done
+./wifi.sh wl try "${C[@]}" "winset 0xa03000 0" "winset 0xa03004 0" "winset 0x408120 0xa02c00" "wait 200" "win 0xa03000 1" | tail -1
+C=(); for f in out/bench_*.bin; do a=${f##*_}; C+=("wload 0x${a%.bin} $(basename $f)"); done
+./wifi.sh wl try "wload 0x400000 state.bin" "${C[@]}" "winset 0xa03004 $(python3 scripts/image.py symbol out/state.elf resume)" "wait 50" "win 0x414800 3"

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef STATION_H
+#define STATION_H
+#include <stdint.h>
+/* what the host orders (wmi.c, htt.c) */
+void vdev_create(uint32_t id, uint32_t type, const uint8_t *mac);
+void vdev_delete(uint32_t id);
+uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, uint32_t dbm, uint32_t gain);	/* 0: works */
+void vdev_stop(uint32_t id);
+void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid);
+void vdev_down(uint32_t id);
+void peer_create(uint32_t vdev, const uint8_t *mac);
+void peer_delete(uint32_t vdev, const uint8_t *mac);
+void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t flags);
+uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t group, uint32_t cipher, const uint8_t *key, uint32_t len, uint64_t received);
+uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t plain, uint32_t check, uint32_t id, uint32_t number);	/* plain: not encrypted; check: checksum of TCP or UDP missing. The frame stays where it is, with room
+						   for 8 bytes before and after it, until it is sent: then mbox_done(FRAME_BOX, number) and htt_sent(id). Result 1: not taken */
+enum { STATION_ROOM = 64 };			/* frames waiting to be sent: the host gets as many credits */
+void station_run(void);				/* again and again: received frames */
+void station_leave(void);			/* a scan takes the radio */
+void station_return(void);
+uint32_t station_home(void);			/* MHz, 0: none */
+#endif

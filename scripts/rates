@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: rates  - received data frames by rate, and the counters of the running firmware
+cd "$(dirname "$(realpath "$0")")/.."; SY() { python3 scripts/image.py symbol out/fw.elf "$1"; }
+./wifi.sh wl try "win $(SY station_heard) 48" "win $(SY station_counts) 12" "win $(SY station_times) 8" "win $(SY htt_counts) 5" | awk '{for(i=2;i<=NF;i++) a[n++]=strtonum("0x"$i)}
+END{split("- - - - - - - - 48 24 12 6 54 36 18 9",g," "); printf "received 11b/g:"; for(i=0;i<16;i++) if(a[i]) printf " %s:%d",(g[i+1]=="-"?"11b/"i:g[i+1]),a[i]; printf "\n  HT 20 MHz MCS0-7:"; for(i=16;i<24;i++) printf " %d",a[i]; printf ", bundled %d + %d more, short guard interval %d\n  HT 40 MHz:",a[24],a[26],a[25]; for(i=32;i<40;i++) printf " %d",a[i]; print "";
+print "  sent",a[48],"unanswered",a[49],"attempts",a[50],"received",a[51],"to host",a[52],"repeated",a[53],"undecryptable",a[54],"replayed",a[55],"no peer",a[56],"too long",a[58]; print "  most waiting",a[66],"software decryption",a[63],"| host: given",a[68],"came",a[69]}'

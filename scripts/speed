@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: speed [SECONDS [down|up]]  - data rate between this computer and the tablet through the access point, TCP, both directions (nc on the tablet, connections go out from here).
+After a stall of 3 seconds: the state of the connection on both sides"""
+import os, random, re, socket, subprocess, sys, time
+T = float(sys.argv[1]) if len(sys.argv) > 1 else 8; A = ['adb', '-s', os.environ['ANDROID_SERIAL'], 'shell']
+ip = re.search(r'(\d+\.\d+\.\d+\.\d+)/', subprocess.run(A + ['ip -4 -br addr show dev wlan0'], capture_output=True, text=True).stdout)
+if not ip: sys.exit('not connected')
+KEEP = r'(?:rto|rtt|cwnd|ssthresh|bytes_sent|bytes_acked|bytes_received|segs_out|segs_in|unacked|retrans|lost|sacked|reordering|notsent|lastsnd|lastrcv|lastack|rcv_ooopack|snd_wnd|rcv_wnd|backoff):\S+'
+def state(port):
+    for who, c in (('here  ', ['ss', '-tin', 'dport', '=', f':{port}']), ('tablet', A + [f'ss -tin sport = :{port}'])):
+        print('   ', who, ' '.join(re.findall(KEEP, subprocess.run(c, capture_output=True, text=True).stdout)))
+def run(down):
+    port = random.randrange(20000, 60000); c = f'nc -l -p {port} ' + ('> /dev/null' if down else '< /dev/zero')
+    p = subprocess.Popen(A + [f'timeout {T + 6} sh -c "{c}"'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1); n = m = 0; marks = []
+    try: s = socket.create_connection((ip[1], port), 6)
+    except OSError as e: p.kill(); print('no connection:', e); return
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144); s.settimeout(3); t = last = time.time(); block = bytes(65536); stall = 0
+    while time.time() - t < T:
+        try: k = s.send(block) if down else len(s.recv(65536))
+        except OSError as e: marks.append('stall'); stall = 1; state(port); break
+        if not k: break
+        n += k
+        if time.time() - last > 1: marks.append(f'{(n - m) * 8 / 1e6 / (time.time() - last):.1f}'); last = time.time(); m = n
+    d = time.time() - t; s.close(); p.kill(); print(f'{"to the tablet  " if down else "from the tablet"} {n * 8 / 1e6 / d:5.1f} Mbit/s   each second:', ' '.join(marks))
+for down in (True, False):
+    if len(sys.argv) < 3 or (sys.argv[2] == 'down') == down: run(down); time.sleep(1)

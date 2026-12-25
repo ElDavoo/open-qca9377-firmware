@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: timeline MHZ MS [FILTER]  - restarts the radio on a channel, shows when which frames came
+cd "$(dirname "$0")/.."
+SY() { python3 scripts/image.py symbol out/t/radio.elf "$@"; }
+./wifi.sh wl "call $(SY timeline) $1 $2 ${3:-0x180237}" "win $(SY when) 256" | awk 'BEGIN{split("mgmt ctrl data ext",T," ")} /^00/{for(i=2;i<=NF;i++){v=strtonum("0x"$i); if(v){t=int(v/65536); b=int(v/32768)%2; r=int(v/128)%256; k=v%64; if(b)bad[int(t/100)]++; else {good[int(t/100)]=good[int(t/100)] " " T[k%4+1] int(k/4) "@" t; }  m=int(t/100)}}} END{for(i=0;i<=m;i++)printf "%d.%d s: bad %d good%s\n",i/10,i%10,bad[i],good[i]}'

@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""usage: difference A B [FROM TO]...  - registers that differ between two recordings of scripts/registers, with the names of ath9k where the layout is the same"""
+import re, sys, os
+R = os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../src/linux-exynos7870/drivers/net/wireless/ath/ath9k/')
+base = {'AR_CHAN_BASE': 0x9800, 'AR_MRC_BASE': 0x9c00, 'AR_BBB_BASE': 0x9d00, 'AR_AGC_BASE': 0x9e00, 'AR_SM_BASE': 0xa200}; name = {}
+for f, p in (('ar9003_phy.h', r'#define\s+(AR_PHY_\w+)\s+\((AR_\w+_BASE)\s*\+\s*(0x[0-9a-fA-F]+)\)'), ('reg.h', r'#define\s+(AR_\w+)\s+()(0x[0-9a-fA-F]{4})\b')):
+    for l in open(R + f) if os.path.exists(R + f) else ():
+        m = re.match(p, l)
+        if m and (not m[2] or m[2] in base): name.setdefault(base.get(m[2], 0) + int(m[3], 16) + 0x10000, m[1].replace('AR_', '').replace('PHY_', ''))
+def load(f):
+    d = {}
+    for l in open(f):
+        m = re.match(r'([0-9a-f]{8}): (.*)', l)
+        if m: d.update({int(m[1], 16) + 4 * i: int(x, 16) for i, x in enumerate(m[2].split())})
+    return d
+a, b = load(sys.argv[1]), load(sys.argv[2]); r = [int(x, 16) for x in sys.argv[3:]] or [0, 1 << 32]
+L = [f'{k:x} {a[k]:08x} {b[k]:08x} {name.get(k, "")[:20]}' for k in sorted(a) if k in b and a[k] != b[k] and any(x <= k < y for x, y in zip(r[::2], r[1::2]))]
+print(len(L), 'differ: address,', sys.argv[1].split('/')[-1], sys.argv[2].split('/')[-1]); h = (len(L) + 2) // 3
+for i in range(h): print(' '.join(L[j].ljust(48) for j in range(i, len(L), h)).rstrip())

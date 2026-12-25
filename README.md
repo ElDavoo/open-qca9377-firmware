@@ -1,0 +1,83 @@
+# Open source firmware for the Qualcomm QCA9377 Wi-Fi chip (ath10k, SDIO)
+
+A free firmware, written from scratch, for the **Qualcomm Atheros QCA9377** (hw1.1, 802.11ac, one antenna, Wi-Fi + Bluetooth), used with Linux's unmodified `ath10k_sdio` driver. We found no other open one for a chip that
+`ath10k` supports. About 50 KB instead of the 604 KB of the closed `firmware-sdio-5.bin`.
+
+It connects to WPA2 networks on 2.4 GHz and is used in Android 17 (LineageOS 24, Linux 7.3) on a Samsung Galaxy Tab A 10.1 (2016), SM-T585.
+
+> **Early work.** Good for looking into the chip and for joining in, not yet for daily use. See what is missing below.
+
+## State
+
+| | |
+|---|---|
+| Scan, connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
+| 802.11b/g/n, 20 and 40 MHz, bundles (A-MPDU) in both directions | works, 2.4 GHz |
+| Data rate, far from the router, one after the other | to the tablet 63 and 20 Mbit/s (closed firmware: 33 and 16), up to 74 in single seconds; from it 13 and 14 (16 and 24) |
+| Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
+| Rates | chosen by what is acknowledged |
+| Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
+
+**Missing:** 5 GHz (does not receive yet) and with it 802.11ac; WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
+networks: the closed firmware may hear further); calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+
+## Devices with this chip
+
+QCA9377 over **SDIO**: Samsung Galaxy Tab A 10.1 2016 (SM-T580, SM-T585), boards with Silex SX-SDMAC, some i.MX and Rockchip boards. Tested only on the SM-T585. The QCA9377 on **PCIe** and USB cards (laptops: DW1810, DW1820, Killer) is
+the same chip with another way to the host, which would have to be written. QCA6174, QCA9880 and other `ath10k` chips have a similar MAC: [`HARDWARE.md`](HARDWARE.md) may help there, the firmware will not run.
+
+## Build and use
+
+You need the closed file of your device. The build takes two things from it that are not in this repository: tables with settings for this revision of the chip, and the small program that reads the calibration out of the chip, which is not replaced yet.
+
+```sh
+nix-build toolchain.nix -o out/toolchain        # GCC and binutils for Xtensa, or your own with CROSS=prefix, see fw/build.sh
+scripts/firmware path/to/firmware-sdio-5.bin
+```
+
+The result is `out/firmware-sdio-5.bin`. Put it in place of the original, in `/lib/firmware/ath10k/QCA9377/hw1.0/` or `/vendor/firmware/ath10k/QCA9377/hw1.0/`, and load `ath10k_sdio` again. Everything is loaded into the RAM of the chip at each start, nothing
+is written permanently, and there is no signature check: with the original file back everything is as before.
+
+## How it works
+
+The chip has an Xtensa processor with 500 KB of ROM that contains much of the code for the radio. We call it for setting up registers, tuning and power; the rest is here:
+
+| File | |
+|---|---|
+| `fw/mbox.c`, `htc.c`, `wmi.c`, `htt.c` | the host: mailboxes, services, commands, data frames |
+| `fw/station.c` | networks, keys, the queue, bundles, choice of the rate |
+| `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
+| `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
+| `fw/scan.c` | searching |
+| `fw/ccmp.c` | encryption in software, for what the hardware does not do |
+
+**[`HARDWARE.md`](HARDWARE.md) describes the chip**: memory, mailboxes, descriptors, registers, encryption, traps. There is no public data sheet.
+
+## Tools for looking into the chip
+
+They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the chip. `kmod/` is a small kernel module that gives a program direct access to it (GPL-2.0, everything else is MIT).
+
+| | |
+|---|---|
+| `wifi.sh wl try "win ADDRESS WORDS"` | read registers and memory while Linux uses the chip |
+| `scripts/speed`, `rates`, `bundles`, `watch`, `notes`, `crash` | data rate, counters, events and crashes of the running firmware |
+| `scripts/better`, `live`, `compare` | does another register value receive better? Measured in turns, because the air changes by the minute |
+| `scripts/ask`, `tune`, `listen`, `meter`, `busy`, `bursts` | the radio without a driver: `lab/`, `t/radio.c` |
+| `scripts/image.py`, `dis.py`, `tables.py` | firmware containers, an Xtensa disassembler, the vendor's register tables |
+| `test/run.sh` | tests on the PC: encryption against OpenSSL, checksums |
+
+## The laws of radio
+
+This software controls a transmitter. It obeys the limits for channel and power that Linux gives it for your country, and does not send on channels where that is not allowed. If you change that, you are responsible for it.
+
+## How it was made
+
+By observing: registers read and recorded while the closed firmware runs, experiments, and descriptions of what functions do, from which new code was written. No code of the vendor is in this repository. The host's side is documented by `ath10k`, the MAC by
+`ath9k` (both ISC). Most of it was written by an AI (Claude) at the request of and tested on the tablet of [ElDavoo](https://github.com/ElDavoo).
+
+## See also
+
+- [open-ath9k-htc-firmware](https://github.com/qca/open-ath9k-htc-firmware): Qualcomm's own open firmware for AR9271 and AR7010
+- [open-exynos-gnss](https://github.com/ElDavoo/open-exynos-gnss), [open-exynos-gnss-firmware](https://github.com/ElDavoo/open-exynos-gnss-firmware), [open-exynos-mfc](https://github.com/ElDavoo/open-exynos-mfc): the other open firmwares for this tablet
+
+MIT licence, see [`LICENSE`](LICENSE); `fw/bluetooth.c` follows a file of `ath9k` and keeps its ISC notice.

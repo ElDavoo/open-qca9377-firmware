@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: registers OUT  - all readable registers while the driver and a firmware are running. Leaves out the keys (0x18800...) and what blocks the bus (0x198e4-0x19bfc, 0xd5c0...)
+cd "$(dirname "$(realpath "$0")")/.."
+./wifi.sh wl try "win 0x1000 64" "win 0x5000 64" "win 0x6000 256" "win 0x7400 64" "win 0xf000 128" "win 0x10000 64" "win 0x10800 64" "win 0x10900 64" "win 0x10a00 64" "win 0x11000 64" "win 0x11100 64" "win 0x11200 64" "win 0x17000 64" \
+	"win 0x18000 256" "win 0x18400 256" "win 0x19800 57" "win 0x19c00 256" "win 0x1a200 384" > "$1"; grep -c : "$1"

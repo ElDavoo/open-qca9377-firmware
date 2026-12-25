@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: beacon CHANNEL "HALF-DB..." [RATE [TIMES 4.5 s]]  - (after scripts/ask or scripts/tune) sends beacons of invented networks, one per power (up to 8), and
+# reads on this PC how strong each arrives: median of the searches
+cd "$(dirname "$0")/.."; S() { python3 scripts/image.py symbol out/t/radio.elf "$1"; }
+[ "$KEEP" ] || ./wifi.sh wl "call $(S radio_tune) $((2407 + 5 * $1))" > /dev/null
+p=($2 0 0 0 0 0 0 0 0); w() { printf '0x%02x%02x%02x%02x' ${p[$1+3]} ${p[$1+2]} ${p[$1+1]} ${p[$1]}; }; B=$(S beacon); C=()
+for i in $(seq ${4:-6}); do C+=("call $B 4500 ${3:-0x43} $1 $(w 0) $(w 4)"); done; ./wifi.sh wl "${C[@]}" > /tmp/beacon.out 2>&1 &
+sleep 1; IW=$(command -v iw || ls -d /nix/store/*-iw-*/bin/iw | tail -1); D=$(nmcli -t -f DEVICE,TYPE dev | sed -n 's/:wifi$//p' | head -1); : > /tmp/seen
+for i in $(seq ${4:-6}); do nmcli dev wifi rescan 2>/dev/null; sleep 4.2; $IW dev $D scan dump | awk '/^BSS/{s="";a=""} /signal:/{s=$2} /last seen:.*ms/{a=$3} /^\tSSID: T585 power/{if(a<4200) print $4, s}' >> /tmp/seen; done; wait
+python3 - "$2" <<'P'
+import sys, statistics
+d = {}
+for l in open('/tmp/seen'): a, b = l.split(); d.setdefault(int(a), []).append(float(b))
+print(' '.join(f'{int(p)/2:g} dBm: {statistics.median(d[int(p)]):.0f} ({len(d[int(p)])}x) |' if int(p) in d else f'{int(p)/2:g} dBm: not seen |' for p in sys.argv[1].split()))
+P
+grep -v '= 0x' /tmp/beacon.out | head -3

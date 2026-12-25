@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# usage: bundles  - what became of the bundles we sent, and how often each rate gets through
+cd "$(dirname "$(realpath "$0")")/.."; SY() { python3 scripts/image.py symbol out/fw.elf "$1"; }
+./wifi.sh wl try "win $(SY bundle_counts) 8" "win $(SY peers) 24" | awk '{for(i=2;i<=NF;i++) a[n++]=strtonum("0x"$i)}
+END{printf "bundles %d, frames %d (%.1f each), arrived %d (%.0f %%), without an answer %d | asked %d agreed %d refused %d | given up %d\n",a[0],a[1],a[0]?a[1]/a[0]:0,a[2],a[1]?100*a[2]/a[1]:0,a[3],a[4],a[5],a[6],a[7]}'
+./wifi.sh wl try "win $(SY peers) 28" > /tmp/peers.txt; python3 - <<'PY'
+import struct
+w=[]
+for l in open('/tmp/peers.txt'):
+    p=l.split()
+    try: w+=[int(x,16) for x in p[1:]]
+    except ValueError: pass
+b=struct.pack(f'<{len(w)}I',*w); at=8+2+2+2+34; c=struct.unpack_from('<17H',b,at)
+print('arrives, in %: 11g',' '.join(f'{x*100//256}' for x in c[:8]),'| MCS0-7',' '.join(f'{x*100//256}' for x in c[8:16]),'| MCS7 short',c[16]*100//256, '| state',b[8],'window',struct.unpack_from('<H',b,at+34)[0])
+PY

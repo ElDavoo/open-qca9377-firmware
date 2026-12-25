@@ -1,0 +1,97 @@
+/* SPDX-License-Identifier: MIT */
+/* HTT, the host's protocol for data packets */
+#include "fw.h"
+#include "station.h"
+enum { H2T_VERSION = 0, H2T_FRAME = 1, T2H_VERSION = 0, T2H_FRAME = 1, T2H_PEER = 3, T2H_NO_PEER = 4, T2H_SENT = 7, T2H_SECRET = 0x0b, T2H_CREDITS = 0x0f, REPORT = 1 << 16 };
+enum { FRAME_HEAD = 16, NOT_ENCRYPTED = 1 << 2, NO_TID = 1 << 7, CHECKSUM = 1 << 14, WANTS_REPORT = 1 << 15 };
+/* a station gets a number, with which the host knows it from now on; or loses it */
+void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on)
+{
+	uint8_t *m = htc_room();
+	put32(m, on ? T2H_PEER | vdev << 8 | number << 16 : T2H_NO_PEER | number << 16);
+	if (on) { put32(m + 4, get32(mac)); put32(m + 8, get16(mac + 4)); }
+	htc_send(EP_HTT, on ? 12 : 4);
+}
+/* a received data frame: type, 16: no traffic class, number of the station; one range; strength; ...; description of 20 bytes, one whole frame; one good one */
+void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number)
+{
+	enum { HEAD = 56, DESCRIPTION = 20 };
+	uint8_t *m;
+	if (len > HTC_ROOM - 100) return;
+	m = htc_room();
+	rom_memset(m, 0, HEAD + DESCRIPTION);
+	put32(m, T2H_FRAME | (number ? tid : 16) << 8 | peer << 16);
+	put32(m + 4, 1 << 24);
+	m[8] = strength;
+	put16(m + 44, 4);
+	put32(m + 48, DESCRIPTION << 16 | 3u << 24);
+	put32(m + 52, 1 | 1 << 8);
+	if (number) { put32(m + HEAD, 1 << 12); put32(m + HEAD + 4, number); put32(m + HEAD + 8, number >> 32); }
+	m += HEAD + DESCRIPTION;
+	for (uint32_t i = 0; i < len; i++) m[i] = frame[i];
+	htc_send(EP_HTT, HEAD + DESCRIPTION + len);
+}
+/*
+ * The host may only send as many messages as it has credits. Each one stands for a place in the queue of station.c, so its messages never block the way to us (the driver would report an
+ * overflow after a tenth of a second and the frame be lost). A place is free again when its frame is done. Only for the frames of logging in and out the host wants to know what became of
+ * them: result 0: acknowledged, 1: thrown away, 2: no answer.
+ * Never more than AT_ONCE for the host: the driver puts up to 32 messages, 1792 bytes each, into one transfer, which has to end where the mailbox ends. But mailbox 1 has only 36 KB: a
+ * longer one begins in the space of mailbox 0 and all its frames end up there.
+ */
+enum { AT_ONCE = 36 * 1024 / HTC_ROOM };
+static uint32_t back;						/* places that are free and not promised to the host */
+struct { uint32_t given, came, frames, thrown, messages; } htt_counts;
+void htt_sent(uint32_t id, uint32_t result)
+{
+	back++;
+	if (!(id & REPORT)) return;
+	uint8_t *m = htc_room();
+	put32(m, T2H_SENT | (NO_TID | result) << 8 | 1 << 16);
+	put32(m + 4, id & 0xffff);
+	htc_send(EP_HTT, 8);
+}
+static void credits(uint32_t n)
+{
+	uint8_t *m = htc_room();
+	put32(m, T2H_CREDITS | n << 16);
+	htt_counts.given += n; htt_counts.messages++;
+	htc_send(EP_HTT, 4);
+}
+void htt_run(void)
+{
+	uint32_t has = htt_counts.given - htt_counts.came, n = has < AT_ONCE ? AT_ONCE - has : 0;
+	if (n > back) n = back;
+	if (!n || !mbox_free() || (n < AT_ONCE / 3 && !mbox_idle())) return;
+	back -= n;
+	credits(n);
+}
+void htt_ready(void) { back = STATION_ROOM; }
+static uint32_t send(uint8_t *m, uint32_t len, uint32_t number)
+{
+	uint32_t flags = get16(m + 2), n = get16(m + 4), id = get16(m + 6) | (flags & WANTS_REPORT ? REPORT : 0);
+	if (n + FRAME_HEAD <= len && !station_send(flags & 0x3f, m + FRAME_HEAD, n, m[1] & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
+	htt_counts.thrown++;
+	htt_sent(id, 1);
+	return 0;
+}
+uint32_t htt_receive(uint8_t *m, uint32_t len, uint32_t number)
+{
+	note('t' << 8 | 'x', get32(m), len);
+	htt_counts.came++;
+	if (m[0] == H2T_FRAME) { htt_counts.frames++; return send(m, len, number); }
+	back++;
+	if (m[0] == H2T_VERSION) {
+		uint8_t *a = htc_room();
+		put32(a, T2H_VERSION | 32 << 8 | 3 << 16);
+		htc_send(EP_HTT, 4);
+	}
+	return 0;
+}
+/* The station uses CCMP now (0: nothing). With this the driver gives the packet numbers from htt_deliver() to mac80211, which checks them after sorting the frames. */
+void htt_secret(uint32_t peer, uint32_t on)
+{
+	uint8_t *m = htc_room();
+	rom_memset(m, 0, 28);
+	put32(m, T2H_SECRET | (0x80 | (on ? 6 : 0)) << 8 | peer << 16);
+	htc_send(EP_HTT, 28);
+}

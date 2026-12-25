@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# usage: tune MHZ...  - starts our radio once, then listens on each channel, everything done by our own code on the chip
+cd "$(dirname "$0")/.."; scripts/bench "winset 0x428000 0" "winset 0x42a000 0" "call rom_pool 0x430000 0x18000 0" "call radio_init" > /dev/null
+T=$(python3 scripts/image.py symbol out/t/radio.elf radio_tune); for f; do ./wifi.sh wl "call $T $f" | sed 's/.* after/'$f' MHz:/'; scripts/meter 1000 2; done
