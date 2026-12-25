@@ -3,7 +3,7 @@
  * endpoint, flags, u16 length, then: from the host 2 unused bytes and u16 number; to the host length of the trailer, u8 number, 2 unused bytes.
  * The trailer at the end of a message gives back credits: the host may only send as many commands as it has credits. */
 #include "fw.h"
-enum { READY = 1, CONNECT, CONNECTED, SETUP = 5, CREDITS = 3, REC_CREDIT = 1, HAS_TRAILER = 2 };
+enum { READY = 1, CONNECT, CONNECTED, SETUP = 5, SUSPENDED, CREDITS = 3, REC_CREDIT = 1, HAS_TRAILER = 2 };
 enum { SVC_WMI = 0x100, SVC_HTT = 0x300 };
 static uint8_t number;
 static uint32_t owed;						/* credits of the WMI endpoint to give back */
@@ -48,6 +48,13 @@ void htc_ready(void)
 	m[8] = 1;						/* version 2.1 */
 	m[9] = 16;						/* messages in a bundle */
 	htc_send(EP_CONTROL, 12);
+}
+/* the driver switches us off now; without this it waits a second */
+void htc_suspended(void)
+{
+	uint8_t *m = htc_room();
+	put16(m, SUSPENDED);
+	htc_send(EP_CONTROL, 4);
 }
 static void connect(uint32_t service)
 {

@@ -2,7 +2,7 @@
 /*
  * Being connected: the host's interfaces ("vdevs"), the stations at the other end ("peers") with their keys, frames in both directions. The host does what
  * the standard calls management: it writes the frames for logging in and tells us the outcome. We send, acknowledge (the hardware), encrypt, sort out
- * repeated frames and choose the rate. No sleeping, no aggregation yet.
+ * repeated frames and choose the rate. Also monitor mode.
  */
 #include "fw.h"
 #include "radio.h"
@@ -13,6 +13,7 @@
 #include "station.h"
 enum { VDEVS = 4, PEERS = 8, GROUP_KEYS = 4, NO_QOS = 16 };
 enum { FILTER = 0x18021f, CLOCK = 0x1054, LENGTH = 0x3fff, CHECKSUM = 4, BAD = 1u << 30, DONE = 1u << 31 };	/* frames for us and all, control, beacons */
+enum { EVERYTHING = 0x189cbf, TYPE_MONITOR = 4, OVERHEARD = PEERS + 1, OVERHEARD_CCMP, CONTROL = 4 };	/* the filter too: whoever it is for, requests to search, block acknowledgements */
 enum { CIPHER_NONE = 0, CIPHER_CCMP = 4 };
 enum { KIND = 0x0c, MANAGEMENT = 0, DATA = 8, WITHOUT_DATA = 0x40, QOS = 0x80, BEACON = 0x80 };		/* first byte of a frame */
 enum { TO_AP = 1, FROM_AP = 2, AGAIN = 8, PROTECTED = 0x40 };							/* second byte */
@@ -20,7 +21,7 @@ struct key { uint32_t on; uint64_t sent, got[NO_QOS + 1]; struct aes aes; struct
 uint32_t station_heard[48];			/* data frames for us by rate: 0-15 11b/g (the 4 bits of the header), 16-23 HT, 32-39 HT with 40 MHz; 24 and 40: of these in bundles, 25: short guard interval */
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
-static struct vdev { uint8_t on, type, up, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; } vdevs[VDEVS];
+static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; } vdevs[VDEVS];
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window; uint32_t sent, flags, asked; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
@@ -55,7 +56,7 @@ static void listen(struct vdev *v)
 {
 	radio_address(v->mac, v->bssid, v->number);
 	keys_start();
-	receive_start(FILTER);
+	receive_start(v->type == TYPE_MONITOR ? EVERYTHING : FILTER);
 	transmit_start();
 }
 uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, uint32_t dbm, uint32_t gain)
@@ -75,13 +76,44 @@ void vdev_stop(uint32_t id)
 	vdevs[id].mhz = 0;
 	if (!home()) receive_stop();
 }
+/*
+ * Monitor mode. The driver only takes a data frame from a station that it knows, so there are two that do not exist, with our address and another first byte. It clears the bit "protected" of
+ * every frame; only if the station uses CCMP it sets it again and writes a new CCMP header in front of the data, from the packet number that we give it. So those go the second way.
+ */
+static void overhearing(uint32_t id, uint32_t on)
+{
+	uint8_t mac[6];
+	if (vdevs[id].type != TYPE_MONITOR || vdevs[id].hears == on) return;
+	vdevs[id].hears = on;
+	copy(mac, vdevs[id].mac, 6);
+	mac[0] ^= 0x42; htt_peer(OVERHEARD, id, mac, on);
+	mac[0] ^= 0x04; htt_peer(OVERHEARD_CCMP, id, mac, on);
+	if (on) htt_secret(OVERHEARD_CCMP, 1);
+}
+struct { uint32_t frames, control, encrypted, cut, skipped; } station_overheard;
+static void overheard(const struct rx *r, uint32_t len, uint32_t strength)
+{
+	uint8_t *f = (uint8_t *)r->data;
+	uint32_t head = 24 + ((f[1] & 3) == 3 ? 6 : 0) + 2;
+	station_overheard.frames++;
+	if ((r->head[0] & KIND) == CONTROL) { station_overheard.control++; f = (uint8_t *)r->head; if (len > sizeof r->head) len = sizeof r->head; }
+	if (len > sizeof r->data) { station_overheard.cut++; len = sizeof r->data; }
+	/* CCMP with a traffic class and key 0: the reserved byte is 0, the bit for the long header is set */
+	if ((f[0] & (KIND | QOS)) == (DATA | QOS) && f[1] & PROTECTED && len > head + CCMP_HEADER && !f[head + 2] && f[head + 3] == 0x20 && ccmp_number(f + head)) {
+		uint64_t pn = ccmp_number(f + head);
+		station_overheard.encrypted++;
+		for (uint32_t i = head; i--;) f[i + CCMP_HEADER] = f[i];
+		htt_deliver(OVERHEARD_CCMP, f + CCMP_HEADER, len - CCMP_HEADER, strength, f[CCMP_HEADER + head - 2] & 0xf, pn);
+	} else htt_deliver(OVERHEARD, f, len, strength, NO_QOS, 0);
+}
 void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid)
 {
 	if (id >= VDEVS) return;
+	overhearing(id, 1);
 	vdevs[id].up = 1; vdevs[id].number = number; copy(vdevs[id].bssid, bssid, 6);
 	radio_address(vdevs[id].mac, bssid, number);
 }
-void vdev_down(uint32_t id) { if (id < VDEVS) vdevs[id].up = 0; }
+void vdev_down(uint32_t id) { if (id < VDEVS) { vdevs[id].up = 0; overhearing(id, 0); } }
 void station_leave(void) { quiet(0); receive_stop(); }
 void station_return(void) { struct vdev *v = home(); if (v && radio_tune_wide(v->mhz, v->middle, v->mode)) listen(v); }
 
@@ -462,6 +494,7 @@ void station_run(void)
 		uint32_t len = r->packet_start[0] & LENGTH, kind = r->head[0] & KIND, strength = r->radio_start[4] & 0xff;
 		uint8_t *f = r->data;
 		station_counts.received++;
+		if (v->type == TYPE_MONITOR) { if (v->hears && len >= 10 + CHECKSUM) overheard(r, len - CHECKSUM, strength); else station_overheard.skipped++; goto next; }
 		if (f[0] == BEACON && v->up && same(f + 16, v->bssid)) { station_beacons.n++; station_beacons.strength += strength; for (uint32_t i = 0; i < 5; i++) station_beacons.parts[i] += r->radio_start[i] & 0xff; }
 		if (len < 24 + CHECKSUM || kind == 4) ;
 		else if (len > sizeof r->data) station_counts.too_long++;
@@ -474,6 +507,7 @@ void station_run(void)
 			else if (f[0] != BEACON || !v->up || same(f + 16, v->bssid)) { station_counts.management++; wmi_management(f, len, radio_number(v->mhz), strength); }
 		} else if (kind == DATA) data_frame(r, f, len - CHECKSUM, strength);
 	}
+next:
 	if (stale) stale--;
 	receive_done();
 }

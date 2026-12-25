@@ -21,6 +21,7 @@ void mbox_send(uint32_t len);
 /* htc.c: services of the host's driver, each with its own endpoint */
 enum { EP_CONTROL, EP_HTT, EP_WMI, EPS };
 void htc_ready(void);
+void htc_suspended(void);
 uint32_t htc_receive(uint8_t *m, uint32_t len, uint32_t number);
 uint8_t *htc_room(void);					/* where a message for the host begins */
 void htc_send(uint32_t ep, uint32_t len);

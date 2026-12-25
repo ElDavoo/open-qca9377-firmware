@@ -16,12 +16,13 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz (802.11ac, 433 Mbit/s on the air), sending with up to 40 MHz (802.11n, 150 Mbit/s) |
 | TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 41, 44 and 93 Mbit/s, up to 99 at other times (closed firmware: 47, 105, 110), from it 70 to 74 (94 to 97) |
 | TCP on 2.4 GHz, far from the router, three rounds in turns | to the tablet 15 to 81 Mbit/s, on average 59 (closed firmware: 34 to 93, 61), from it 6 to 31, 17 (10 to 41, 27) |
+| **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
 networks: the closed firmware may hear further); calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
@@ -40,6 +41,24 @@ scripts/firmware path/to/firmware-sdio-5.bin
 
 The result is `out/firmware-sdio-5.bin`. Put it in place of the original, in `/lib/firmware/ath10k/QCA9377/hw1.0/` or `/vendor/firmware/ath10k/QCA9377/hw1.0/`, and load `ath10k_sdio` again. Everything is loaded into the RAM of the chip at each start, nothing
 is written permanently, and there is no signature check: with the original file back everything is as before.
+
+## Monitor mode
+
+```sh
+ip link set wlan0 down
+iw phy phy0 interface add mon0 type monitor
+ip link set mon0 up
+iw dev mon0 set freq 5560 80 5530        # or: 2437 HT20
+tcpdump -i mon0 -w heard.pcap            # Wireshark, Kismet... ; scripts/heard counts what is in it
+```
+
+Everything the chip can decode arrives: management, RTS, CTS, acknowledgements, reports for beamforming, data of others, with signal strength. The limits:
+
+- One antenna: frames with two streams, which most laptops and phones send at close range, cannot be received. Nobody can change that.
+- The Linux driver does not pass on the data rate, so the capture always says the slowest one.
+- The driver clears the "protected" bit of encrypted frames. The firmware uses a way around it that restores frames with CCMP, a traffic class and key 0 exactly, that is nearly all encrypted data from and to a single station.
+  Other encrypted ones, mostly to all stations, are complete but look as if they were not encrypted.
+- Frames above 1700 bytes are cut off, those with a wrong checksum are left out.
 
 ## How it works
 

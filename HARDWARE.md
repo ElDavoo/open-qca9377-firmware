@@ -92,6 +92,12 @@ WMI in the TLV variant, HTT 3. Numbers and layouts are in `wmi-tlv.h` and `htt.h
 
 Received data goes up as HTT `RX_IND`: 802.11 frame, decrypted, without the header and check value of the encryption, behind 76 bytes of description.
 
+**Monitor mode in the driver.** Frames that come as WMI management events are not shown to monitor interfaces, so everything has to go as HTT `RX_IND`. That needs a station the driver knows: the firmware announces two
+that do not exist (`PEER_MAP`) when an interface of type monitor (4) goes up, and takes them back (`PEER_UNMAP`) before it is removed. The driver clears the bit "protected" of each frame, unless the station uses CCMP
+(`SEC_IND`) and the frame has a traffic class: then it sets the bit and writes a CCMP header from the packet number in the description. So such frames are sent to it without theirs and come out as they were.
+
+**Switching off.** The driver sends `PDEV_SUSPEND` (`0x11001`) and waits one second for HTC message 6 on endpoint 0.
+
 ## Setting up the radio
 
 The ROM has it all: reset of the MAC (`0x9398c0`), register values for the band, tuning, calibration. What it does not say:
@@ -259,6 +265,8 @@ again. The original sends 20 frames in 3.5 ms.
 - `0x18000`, `0x18004` (lower half): our address. `0x18008`, `0x1800c`: address of the access point, and our number in its network << 16.
 - `0x180e0`, `0x180e4`: which bits of the address count. After a reset 0: then **the hardware acknowledges frames for anybody**. Has to be all ones before the receiver is switched on.
 - `0x1803c`: filter, the bits of ath9k's `AR_RX_FILTER`.
+- Monitor mode: filter `0x189cbf` (bit 5: whoever it is for). The mask of our address stays all ones, so nothing is acknowledged that is not for us. Control frames are only in the part of the
+  buffer for the header, with their length in the usual place.
 - `0x18084`: for how long others have reserved the channel (NAV).
 
 ## Sharing with Bluetooth

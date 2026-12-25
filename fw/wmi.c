@@ -4,7 +4,7 @@
 #include "station.h"
 enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SCAN = 0x3001, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
-	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_ECHO = 0x1d001 };
+	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001 };
 enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36,
 	TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
@@ -125,6 +125,7 @@ void wmi_receive(uint8_t *m, uint32_t len)
 		for (uint8_t *t = m + 4; t + 4 <= end; t += 4 + get16(t)) if (get16(t + 2) == TAG_VHT_RATES && t + 12 <= end) most = 7 + (get32(t + 8) & 3);
 		peer_assoc(get32(c + 8), c, get32(c + 20), most > 9 ? 7 : most); break;
 	}
+	case CMD_SUSPEND: scan_stop(); station_leave(); htc_suspended(); break;
 	case CMD_ECHO: answer(EV_ECHO, TAG_ECHO, get32(c), 0, 0, 0); break;
 	}
 }
