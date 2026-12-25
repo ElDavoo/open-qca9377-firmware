@@ -1,7 +1,7 @@
 # Open source firmware for the Qualcomm QCA9377 Wi-Fi chip (ath10k, SDIO)
 
 A free firmware, written from scratch, for the **Qualcomm Atheros QCA9377** (hw1.1, 802.11ac, one antenna, Wi-Fi + Bluetooth), used with Linux's unmodified `ath10k_sdio` driver. We found no other open one for a chip that
-`ath10k` supports. About 50 KB instead of the 604 KB of the closed `firmware-sdio-5.bin`.
+`ath10k` supports. About 60 KB instead of the 604 KB of the closed `firmware-sdio-5.bin`.
 
 It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (LineageOS 24, Linux 7.3) on a Samsung Galaxy Tab A 10.1 (2016), SM-T585.
 
@@ -12,16 +12,16 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | | |
 |---|---|
 | Scan, connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
-| 2.4 GHz: 802.11b/g/n, 20 and 40 MHz, bundles (A-MPDU) in both directions | works |
-| 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz; sending only with 20 MHz and the rates of 802.11n so far |
-| TCP on 5 GHz, 80 MHz | to the tablet 94 to 99 Mbit/s (closed firmware: 108), from it 41 to 43 (82) |
-| TCP on 2.4 GHz, far from the router, one after the other; it varies a lot | to the tablet 55 Mbit/s (closed firmware: 10 and 53), from it 39 (33 and 37) |
+| 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
+| 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz (802.11ac, 433 Mbit/s on the air), sending with up to 40 MHz (802.11n, 150 Mbit/s) |
+| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 41, 44 and 93 Mbit/s, up to 99 at other times (closed firmware: 47, 105, 110), from it 70 to 74 (94 to 97) |
+| TCP on 2.4 GHz, far from the router, three rounds in turns | to the tablet 15 to 81 Mbit/s, on average 59 (closed firmware: 34 to 93, 61), from it 6 to 31, 17 (10 to 41, 27) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 40 and 80 MHz and the rates of 802.11ac; WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
 networks: the closed firmware may hear further); calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip

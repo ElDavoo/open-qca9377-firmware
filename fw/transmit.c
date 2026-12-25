@@ -12,15 +12,17 @@ static struct tx_part part[TX_MOST];
 static struct tx_piece piece[TX_MOST];
 static uint32_t open_key[28] = { KEY_OPEN << 16 };	/* the hardware reads this record for every frame; without it the queue stands still */
 /* bits per symbol. IEEE 802.11: OFDM 20 us + 4 us per symbol, 16 + 6 bits around the data; HT 36 us, a symbol can be 3.6 us; 802.11b 192 us + the bits */
-static const uint16_t ofdm[8] = { 192, 96, 48, 24, 216, 144, 72, 36 }, ht[8] = { 26, 52, 78, 104, 156, 208, 234, 260 };
-uint32_t airtime(uint32_t rate, uint32_t bytes, uint32_t *symbols)
+static const uint16_t ofdm[8] = { 192, 96, 48, 24, 216, 144, 72, 36 }, coded[WIDTHS][10] = {		/* MCS0-9 */
+	{ 26, 52, 78, 104, 156, 208, 234, 260, 312, 0 }, { 54, 108, 162, 216, 324, 432, 486, 540, 648, 720 }, { 117, 234, 351, 468, 702, 936, 1053, 1170, 1404, 1560 } };
+uint32_t bits_per_symbol(uint32_t rate, uint32_t width) { return coded[width][is_vht(rate) ? rate & 0xf : rate & 7]; }
+uint32_t airtime(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbols)
 {
 	static const uint8_t cck[4] = { 110, 55, 20, 10 };		/* 100 kbit/s */
-	uint32_t bits = rate & RATE_HT ? ht[rate & 7] : ofdm[rate & 7];
+	uint32_t bits = rate & RATE_HT ? bits_per_symbol(rate, width) : ofdm[rate & 7], head = is_vht(rate) ? 40 : rate & RATE_HT ? 36 : 20;
 	*symbols = 0;
 	if (!(rate & RATE_HT) && rate & 0x40) return 192 + (bytes * 80 + cck[rate & 3] - 1) / cck[rate & 3];
 	*symbols = (22 + 8 * bytes + bits - 1) / bits;
-	return rate & RATE_SHORT ? 36 + (18 * *symbols + 4) / 5 : (rate & RATE_HT ? 36 : 20) + 4 * *symbols;
+	return head + (rate & RATE_SHORT ? (18 * *symbols + 4) / 5 : 4 * *symbols);
 }
 void transmit_start(void)
 {
@@ -36,21 +38,36 @@ void transmit_start(void)
 	put(QUEUE_MODE + 4 * QUEUE, 0xa00);
 }
 static uint32_t begun;
-static void go(struct tx *d, const struct tx_plan *plan, uint32_t power, uint32_t bytes, uint32_t n)
+static uint8_t carried[2][WIDTHS];			/* frames in each entry of the descriptor */
+#ifdef EXPERIMENT
+struct { uint32_t mask, at, value; } tx_tweak[6];	/* words of the descriptor for bundles, scripts/tweak.py */
+#endif
+/*
+ * Fills the descriptor for both series and all widths and starts it. bytes[i]: length on the air of the first i + 1 frames. Less wide takes longer, so fewer of them may go then. Padding: VHT
+ * fills the last symbol up, the hardware wants to know with how many bytes.
+ */
+static void go(struct tx *d, const struct tx_plan *plan, uint32_t power, const uint32_t *bytes, uint32_t n, uint32_t bundle)
 {
-	for (uint32_t i = 0; i < 2 && plan->tries[i]; i++) {
-		struct tx_rate *r = &d->series[i][0];
-		uint32_t rate = plan->rate[i], symbols, time = airtime(rate, bytes, &symbols);
-		d->tries |= 1u << (24 + 4 * i) | (uint32_t)plan->tries[i] << (16 + 4 * i);
-		r->time = (power ? power : radio_power(rate)) << 20 | 1 << 16 | time;
-		r->rate = rate << 24; r->length = symbols << 20 | bytes;
-		r->kind = n << 16 | (rate & RATE_HT || !(rate & 0x40));
-		if (rate & RATE_HT) {
-			r->time |= 1u << 30 | (rate & RATE_SHORT ? 1 << 28 : 0);
-			/* a frame may begin every 8 us, room for that comes from empty words: so many of 4 bytes, rounded as the original does it */
-			if (n) r->kind = n << 16 | ht[rate & 7] * 2 * 27 / (8 * 4 * 25);
-		}
+	for (uint32_t i = 0; i < 2 && plan->tries[i]; i++) for (uint32_t width = 0; width <= (plan->rate[i] & RATE_HT ? plan->width : WIDTH_20); width++) {
+		struct tx_rate *r = &d->series[i][width];
+		uint32_t rate = plan->rate[i], many = n, symbols, time, bits;
+		if (is_vht(rate) && !bits_per_symbol(rate, width)) rate--;		/* MCS9 needs 40 MHz */
+		while ((time = airtime(rate, width, bytes[many - 1], &symbols)) > TX_LONGEST && many > 1) many--;
+		d->tries |= 1u << (24 + 4 * i + width);
+		r->time = (power ? power : radio_power_wide(rate, width)) << 20 | 1 << 16 | time;
+		r->rate = (rate & 0xff) << 24; r->length = symbols << 20 | bytes[many - 1];
+		r->kind = many << 16 | (rate & RATE_HT || !(rate & 0x40)); carried[i][width] = many;
+		if (!(rate & RATE_HT)) continue;
+		bits = bits_per_symbol(rate, width);
+		r->time |= 1u << 30 | (rate & RATE_SHORT ? 1 << 28 : 0);
+		if (is_vht(rate)) r->rate |= (symbols * bits - 16) / 8 - bytes[many - 1];
+		/* a frame may begin every 8 us, room for that comes from empty words: so many of 4 bytes, rounded as the original does it */
+		if (bundle) r->kind = many << 16 | bits * 2 * 27 / (8 * 4 * 25);
 	}
+	for (uint32_t i = 0; i < 2; i++) d->tries |= (uint32_t)plan->tries[i] << (16 + 4 * i);
+#ifdef EXPERIMENT
+	if (bundle) for (uint32_t i = 0; i < 6; i++) if (tx_tweak[i].mask) ((uint32_t *)d)[tx_tweak[i].at] = (((uint32_t *)d)[tx_tweak[i].at] & ~tx_tweak[i].mask) | tx_tweak[i].value;
+#endif
 	barrier();
 	begun = get(CLOCK);
 	put(QUEUE_START + 4 * QUEUE, (uint32_t)d);
@@ -88,32 +105,43 @@ void transmit_begin(const void *frame, uint32_t len, const struct tx_plan *plan,
 	d->type = (uint32_t)(f[0] | f[1] << 8) << 16 | 0x8000;
 	d->key = 0xffff0000;
 	if (secret) hide(d, f, secret);
-	go(d, plan, power, len + (secret ? TX_SECRET_ADDS + 8 : 4), 1);		/* with the checksum; 4 more if encrypted, as the original does it */
+	len += secret ? TX_SECRET_ADDS + 8 : 4;		/* with the checksum; 4 more if encrypted, as the original does it */
+	go(d, plan, power, &len, 1, 0);
 }
 /* Between two frames: 4 bytes in front of each that say how long it is, and up to 3 behind it, so that the next one begins at a multiple of 4 */
 uint32_t bundle_bytes(uint32_t len) { return (4 + len + TX_SECRET_ADDS + 4 + 3) & ~3u; }
 void transmit_bundle(const struct tx_frame *frame, uint32_t n, const struct tx_plan *plan, const struct tx_secret *secret)
 {
 	struct tx *d = fresh(frame[0].data, secret->record);
+	static uint32_t upto[TX_MOST];
 	uint32_t bytes = 0, number = d->queue & 0xfff;
 	for (uint32_t i = 0; i < n; i++) {
 		const uint8_t *f = frame[i].data;
 		uint32_t at = ((uint32_t)(f[22] >> 4 | f[23] << 4) - number) & 0xfff;
 		put_part(i, f, frame[i].len, 0x0413, 0x00040000 | (at + 1));
 		d->frames[at >> 5 & 1] |= 1u << (at & 31);
-		bytes += i + 1 < n ? bundle_bytes(frame[i].len) : 4 + frame[i].len + TX_SECRET_ADDS + 4;
+		upto[i] = bytes + 4 + frame[i].len + TX_SECRET_ADDS + 4;
+		if (is_vht(plan->rate[0])) upto[i] = (upto[i] + 3) & ~3u;
+		bytes += bundle_bytes(frame[i].len);
 	}
 	d->frames_too[0] = d->frames[0]; d->frames_too[1] = d->frames[1];
 	d->power = radio_power(plan->rate[0]) << 26 | 1 << 5 | 0x8000;
 	hide(d, frame[0].data, secret);
-	d->w19 = 0x13000000;
-	go(d, plan, 0, bytes, n);
+	d->queue |= (uint32_t)plan->width << 16;
+	d->w19 = is_vht(plan->rate[0]) ? 0x03000000 : 0x13000000;
+	go(d, plan, 0, upto, n, 1);
+}
+/* How many frames of the bundle were on the air in the last attempt, 0 or 1. Word 21 says how wide it was: 1, 0x10, 0x100. Without an answer nobody knows, then: all n */
+uint32_t transmit_carried(uint32_t attempt, uint32_t n)
+{
+	uint32_t w = report.w0[21], width = w & 0xf ? WIDTH_20 : w & 0xf0 ? WIDTH_40 : WIDTH_80;
+	return w ? carried[attempt & 1][width] : n;
 }
 /* words 16-18: the number of the first frame that the answer is about, and a bit for each one from there on. Bit 31 of word 16: everything arrived */
 uint32_t transmit_arrived(uint32_t number)
 {
 	uint32_t at = (number - report.w0[16]) & 0xfff;
-	return at < 64 && report.w0[21] & 1 && report.w0[17 + (at >> 5)] >> (at & 31) & 1;
+	return at < 64 && report.w0[21] && report.w0[17 + (at >> 5)] >> (at & 31) & 1;
 }
 uint32_t transmit_done(uint32_t *acknowledged)
 {
@@ -130,7 +158,7 @@ uint32_t transmit_with(const void *frame, uint32_t len, uint32_t rate, uint32_t 
 {
 	struct tx_plan p;
 	uint32_t ok;
-	p.rate[0] = rate; p.tries[0] = 8; p.rate[1] = p.tries[1] = 0;
+	p.rate[0] = rate; p.tries[0] = 8; p.rate[1] = p.tries[1] = p.width = 0;
 	if (!power) return 0;
 	transmit_begin(frame, len, &p, power, 0);
 	while (!transmit_done(&ok)) ;

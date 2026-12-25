@@ -170,25 +170,36 @@ A queue gets the address of a descriptor of 64 words (`struct tx` in `fw/transmi
 |---|---|
 | 0 | list of parts, one for each frame: `{ address of a piece, next part, kind << 16 \| length, number, next part again }`. A piece is `{ address of the bytes, length, next, 0 }`. Kind: `0x0c03` as it is, `0x0413` a frame that the hardware completes, see [encryption](#encryption), `0x041f` the same with TCP (probably: calculates the checksum) |
 | 1 | key record, first word kind << 16: 7 open, 6 CCMP. **Without a record the queue stands still** |
-| 2 | queue << 12 \| sequence number of the first frame |
+| 2 | widest channel << 16 (0-2: 20, 40, 80 MHz) \| queue << 12 \| sequence number of the first frame |
 | 3, 4 | which frames are in it: bit n = first number + n |
 | 5, 6 | packet number of the first frame for the encryption, 48 bits |
 | 9, 10 | the same as 3 and 4 |
 | 13 | power in half dB << 26 \| 1 << 19 encrypted \| 1 << 16 nobody answers \| 1 << 15 bundle \| 1 << 5 an answer is expected |
 | 14 | frame control << 16 \| `0x8000` |
 | 15, 16 | traffic class << 16, or `0xffff0000`: none; `0xffffffff` |
-| 18, 19 | `0x10000000`; 19 is `0x13000000` for bundles |
+| 18, 19 | `0x10000000`; 19 is `0x13000000` for HT bundles, `0x03000000` for VHT ones |
 | 20 | attempts: first series << 16, second << 20; channel widths of the first << 24, of the second << 28 (bits: 20, 40, 80, 160 MHz) |
-| 21-24 | first series, 20 MHz: half dB << 20 \| 1 << 16 (antenna) \| microseconds; rate << 24; symbols << 20 \| bytes with checksum; frames << 16 \| 1 if OFDM. HT: bit 30 of the first word, bit 28 short guard interval; the lower half of the last one is the smallest distance of two frames in units of 4 bytes |
-| 25-36 | first series, 40, 80, 160 MHz |
+| 21-24 | first series, 20 MHz: half dB << 20 \| 1 << 16 (antenna) \| microseconds; rate << 24 (VHT: \| bytes of padding); symbols << 20 \| bytes with checksum; frames << 16 \| 1 if OFDM. HT: bit 30 of the first word, bit 28 short guard interval; the lower half of the last one is the smallest distance of two frames in units of 4 bytes |
+| 25-36 | first series, 40, 80, 160 MHz. **The hardware takes the widest one for which the channel is free at that moment.** Narrow takes longer, so that entry may hold fewer frames |
 | 37-52 | second series, the same |
 | 53 | **address for the report**; 0 ends in a bus error |
 | 54, 55 | `0x80000000`, 8 |
 
 Rates: `0x43` 1, `0x42` 2, `0x41` 5.5, `0x40` 11 Mbit/s; OFDM `3` 6, `7` 9, `2` 12, `6` 18, `1` 24, `5` 36, `0` 48, `4` 54; `0x80 | MCS` HT; `0xc0 | (streams - 1) << 4 | MCS` VHT.
 
+Times: HT 36 us + 4 us per symbol, VHT 40 + 4. VHT fills up the last symbol: the padding is `(symbols * bits - 16) / 8 - bytes`, rounded down, and `bytes` is a multiple of 4 also at the end.
+Smallest distance of two frames: `bits * 2 * 27 / 800`. The original keeps an entry below about 3900 us. Bits per symbol, one stream, MCS 0-9:
+
+| MHz | |
+|---|---|
+| 20 | 26 52 78 104 156 208 234 260 312 - |
+| 40 | 54 108 162 216 324 432 486 540 648 720 |
+| 80 | 117 234 351 468 702 936 1053 1170 1404 1560 |
+
+The original puts two packets into one frame on 5 GHz (A-MSDU, kind `0x041d` with 3088 bytes); single ones have kind `0x041e` there and `0x041f` on 2.4 GHz.
+
 The report has 32 words: 0-7 time of each attempt (23 bits, microseconds, start of the frame); **16 bit 31: everything arrived**, bits 0-11 the number that the answer begins with, 17 and 18: a bit for
-each frame from there on; 21 bit 0: there was an answer; 27: bit 31 finished, bits 24-27 number of attempts.
+each frame from there on; 21: there was an answer to an attempt with 20 MHz (`1`), 40 MHz (`0x10`), probably 80 MHz (`0x100`); 27: bit 31 finished, bits 24-27 number of attempts.
 
 Queue registers, `q` = 0-9: `0x10800 + 4q` start, `0x10840` busy, `0x10880` stop (has to be written back to 0), `0x109c0 + 4q` = `0xa00`, `0x11000 + 4q` = `1 << q`, `0x11040 + 4q` =
 slots before sending << 20 | largest random number << 10 | smallest, `0x11080 + 4q` = `0x8200a`, `0x11100 + 4q` = `0x01001002`.
@@ -230,11 +241,14 @@ each `RX_IND`. Linux also answers when the access point wants to begin with bund
 except for the last. The hardware does that; for the length in the descriptor you have to calculate it. All frames have consecutive packet numbers in the way of their sequence numbers, so a frame keeps its own when it is sent
 again. The original sends 20 frames in 3.5 ms.
 
+**Sending with 40 MHz** works on 5 GHz: 150 Mbit/s on the air, 97 % arrive. On 2.4 GHz only 7 % did, and the original does not do it there either.
+
 **40 MHz**: mode 7 and the middle of both channels for the ROM's function. It is not optional: if the driver has said that it can do it, the access point uses it, and with a receiver of 20 MHz these frames do not even show up as errors.
 
 ## Transmit power
 
-- The descriptor wants half dB (dBm with this board). The ROM works out a table per rate from the board data at `0x40a310`: 16 bits each, 11b long, OFDM, HT.
+- The descriptor wants half dB (dBm with this board). The ROM works out a table per rate from the board data at `0x40a310`: 16 bits each: 4 rates 11b, 8 OFDM; HT with
+  20 MHz, 8 with one stream and 8 with two, the same for 40 MHz; VHT with 20 MHz, 10 and 10, the same for 40 and for 80 MHz.
 - Its function for everything (`0x94cc24`) crashes, because it reads a 16 bit value at an odd address. The parts it calls work: see `power()` in `fw/radio.c`.
 - The closed loop needs the temperature every two seconds.
 - Limits: what the board can do (19 dBm at 1 Mbit/s, 18 at 6, 16 at MCS7 here), and what the host allows for the channel. **Without a limit from the host this firmware sends nothing.**
@@ -268,6 +282,13 @@ that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
 
 - 2.4 GHz: with the newer gain table (place 6) already there while the ROM sets up the channel the receiver gets stuck at once: no frames, no errors, never busy. Written after that it is fine, also through another calibration. With the newer
   limits (place 10) it always gets stuck.
+- **Sending VHT**: no access point ever answered, with 20, 40 or 80 MHz. Descriptor, list of frames, key record and the time on the air as computed are the same as the original's. The counter of the
+  time spent sending (`0x180ec`) says that MCS0 with 20 MHz and MCS4 with 80 MHz go out, while MCS4 with 20 MHz and MCS7 with 80 MHz end after 1 to 2 us, then with `0x200` in the last word of the
+  report. Without effect: the registers of the MAC, the queues, the baseband and the block `0x20000` that are constant in the original while it sends and different here, group by group, set while
+  running; `0x1a7cc`; other values in words 2, 13, 15, 17, 18 and 19. Not tried: the same before the channel is set up. To go on: `CFLAGS=-DEXPERIMENT scripts/firmware ORIGINAL`, then `station_vht`,
+  `station_force` and `tx_tweak` can be set while it runs. Until then HT with 40 MHz is used, also with 802.11ac access points.
+- `0x20000` = `0x1000`, `0x20004` = `0x3fc0001`, `0x20010` = `0x1549` (bit 2 is set while the original works): unknown block, switched on after the baseband.
+- Reading everything in `0x800`-`0xd00`, `0x1100`-`0x1400` and `0x5100`-`0x5140` blocks the bus afterwards. Which address does it is not known.
 - 5180 and 5260 MHz: 30000 false starts per second, on 5560 MHz only 1400.
 - Gain above step 48, see above.
 - The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.

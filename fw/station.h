@@ -11,7 +11,8 @@ void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid);
 void vdev_down(uint32_t id);
 void peer_create(uint32_t vdev, const uint8_t *mac);
 void peer_delete(uint32_t vdev, const uint8_t *mac);
-void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t flags);
+void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t flags, uint32_t most);
+void peer_width(const uint8_t *mac, uint32_t width);
 uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t group, uint32_t cipher, const uint8_t *key, uint32_t len, uint64_t received);
 uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t plain, uint32_t check, uint32_t id, uint32_t number);	/* plain: not encrypted; check: checksum of TCP or UDP missing. The frame stays where it is, with room
 						   for 8 bytes before and after it, until it is sent: then mbox_done(FRAME_BOX, number) and htt_sent(id). Result 1: not taken */

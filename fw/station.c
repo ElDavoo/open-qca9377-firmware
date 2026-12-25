@@ -21,10 +21,10 @@ uint32_t station_heard[48];			/* data frames for us by rate: 0-15 11b/g (the 4 b
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
 static struct vdev { uint8_t on, type, up, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; } vdevs[VDEVS];
-enum { RATES = 17, FIRST_HT = 8, SURE = 256 };
+enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
-static struct peer { uint8_t on, vdev, mac[6]; uint8_t bundles, token; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window; uint32_t sent, flags, asked; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
-enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_MFP = 0x8000000 };			/* flags of the host */
+static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window; uint32_t sent, flags, asked; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy; } station_counts;
 
 /* microseconds spent: decrypting, handing over to the host, encrypting; frames each; most frames found waiting in the ring */
@@ -35,6 +35,12 @@ static struct peer *peer_of(const uint8_t *mac) { for (uint32_t i = 0; i < PEERS
 static void quiet(uint32_t all);
 static void renumber(struct peer *p);
 static uint32_t stale;				/* so many frames in the ring are from before the last change of a key */
+#ifdef EXPERIMENT
+struct { uint32_t on, rate, width; } station_force;		/* bundles only with this rate */
+uint32_t station_vht;
+#else
+enum { station_vht = 0 };
+#endif
 static struct vdev *home(void) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz) return &vdevs[i]; return 0; }
 uint32_t station_home(void) { struct vdev *v = home(); return v ? v->mhz : 0; }
 
@@ -101,7 +107,15 @@ void peer_delete(uint32_t vdev, const uint8_t *mac)
 	htt_peer(p - peers + 1, vdev, mac, 0);
 	rom_memset(p, 0, sizeof *p);
 }
-void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t flags) { struct peer *p = peer_of(mac); (void)vdev; if (p) p->flags = flags; }
+/* most: highest MCS of VHT it can receive */
+void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t flags, uint32_t most)
+{
+	struct peer *p = peer_of(mac);
+	(void)vdev;
+	if (!p) return;
+	p->flags = flags; p->most = most; p->width = flags & PEER_80 ? WIDTH_80 : flags & PEER_40 ? WIDTH_40 : WIDTH_20;
+}
+void peer_width(const uint8_t *mac, uint32_t width) { struct peer *p = peer_of(mac); if (p) p->width = width; }		/* it can change that at any time */
 uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t group, uint32_t cipher, const uint8_t *key, uint32_t len, uint64_t received)
 {
 	struct peer *p = peer_of(mac);
@@ -129,25 +143,44 @@ uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t gr
  * where others disturb, their frames are longer and get hit more often. Every 16th time starts with one attempt at another rate that could be better, to notice when things change.
  */
 static const uint16_t rates[RATES] = { RATE_6M, RATE_9M, RATE_12M, RATE_18M, RATE_24M, RATE_36M, RATE_48M, RATE_54M, RATE_HT, RATE_HT | 1, RATE_HT | 2, RATE_HT | 3, RATE_HT | 4,
-	RATE_HT | 5, RATE_HT | 6, RATE_HT | 7, RATE_HT | RATE_SHORT | 7 };
-/* for 1500 bytes; 11g: with pause and acknowledgement, HT: as a part of a bundle */
-static const uint16_t micros[RATES] = { 2216, 1524, 1180, 832, 660, 484, 396, 368, 1943, 984, 664, 504, 345, 265, 238, 217, 198 };
-static uint32_t usable(const struct peer *p, uint32_t r) { return p->flags & PEER_HT ? r >= FIRST_HT : r < FIRST_HT; }
+	RATE_HT | 5, RATE_HT | 6, RATE_HT | 7, RATE_HT | RATE_SHORT | 7, RATE_VHT, RATE_VHT | 1, RATE_VHT | 2, RATE_VHT | 3, RATE_VHT | 4, RATE_VHT | 5, RATE_VHT | 6, RATE_VHT | 7,
+	RATE_VHT | RATE_SHORT | 7, RATE_VHT | 8, RATE_VHT | RATE_SHORT | 8, RATE_VHT | 9, RATE_VHT | RATE_SHORT | 9 };
+/*
+ * Sending VHT does not work yet: the descriptor is the same as the original's, but nobody answers. With 80 MHz something is on the air, with 20 most attempts end at once with 0x200 in the last
+ * word of the report. So we send HT with up to 40 MHz, also to those who can do more
+ */
+static uint32_t is_vht_peer(const struct peer *p) { return station_vht && p->flags & PEER_VHT; }
+static uint32_t width_of(const struct peer *p)			/* enum WIDTH_... */
+{
+	uint32_t w = station_home() < 3000 ? WIDTH_20 : radio_width / 40;	/* 2.4 GHz: of what we send with 40 MHz only 7 % arrive, and the original does not do it either */
+	if (p->width < w) w = p->width;
+	return w > WIDTH_40 && !is_vht_peer(p) ? WIDTH_40 : w;
+}
+/* what 1500 bytes cost, in 1/8 us; 11g: with pause and acknowledgement, HT and VHT: as a part of a bundle. 0: does not exist */
+static uint32_t cost(const struct peer *p, uint32_t r)
+{
+	static const uint16_t legacy[FIRST_HT] = { 2216, 1524, 1180, 832, 660, 484, 396, 368 };
+	uint32_t bits = r < FIRST_HT ? 0 : bits_per_symbol(rates[r], width_of(p));
+	return r < FIRST_HT ? legacy[r] * 8u : !bits ? 0 : (rates[r] & RATE_SHORT ? 357120 : 396800) / bits;
+}
+static uint32_t usable(const struct peer *p, uint32_t r)
+{
+	if (is_vht_peer(p)) return r >= FIRST_VHT && (rates[r] & 15) <= p->most && cost(p, r);
+	return p->flags & PEER_HT ? r >= FIRST_HT && r < FIRST_VHT : r < FIRST_HT;
+}
+static uint32_t worth(const struct peer *p, uint32_t r, uint32_t chance) { return (chance + 1) * 100000 / cost(p, r); }
 static uint32_t best(struct peer *p, uint32_t but)
 {
-	uint32_t b = p->flags & PEER_HT ? FIRST_HT : 0, most = 0;
-	for (uint32_t r = 0; r < RATES; r++) {
-		uint32_t worth = (p->chance[r] + 1u) * 10000 / micros[r];
-		if (usable(p, r) && r != but && worth > most) { most = worth; b = r; }
-	}
+	uint32_t b = is_vht_peer(p) ? FIRST_VHT : p->flags & PEER_HT ? FIRST_HT : 0, most = 0, w;
+	for (uint32_t r = 0; r < RATES; r++) if (usable(p, r) && r != but && (w = worth(p, r, p->chance[r])) > most) { most = w; b = r; }
 	return b;
 }
 static uint32_t another(struct peer *p, uint32_t than)			/* one that would be better if everything arrived */
 {
-	uint32_t worth = (p->chance[than] + 1u) * 10000 / micros[than];
+	uint32_t now = worth(p, than, p->chance[than]);
 	for (uint32_t i = 1; i < RATES; i++) {
 		uint32_t r = (p->sent / 16 + i) % RATES;
-		if (usable(p, r) && r != than && (SURE + 1u) * 10000 / micros[r] > worth) return r;
+		if (usable(p, r) && r != than && worth(p, r, SURE) > now) return r;
 	}
 	return than;
 }
@@ -183,7 +216,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * Frames on their way. One, or a bundle, is with the hardware. What does not arrive comes again up to ROUNDS times: what disturbs is often over a few milliseconds later. The host gets
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
-enum { WAITING = STATION_ROOM + 2, ROUNDS = 6, BUNDLE_ROUNDS = 12, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = 3900, ANSWER_TIME = 100000 };
+enum { WAITING = STATION_ROOM + 2, ROUNDS = 6, BUNDLE_ROUNDS = 12, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
 static struct waiting { uint8_t *frame; uint32_t id; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done; } waiting[WAITING];
 static uint32_t first, count, flying, flight_n;			/* flying: attempts at the first rate */
 static uint8_t flight[TX_MOST];
@@ -280,12 +313,18 @@ static void begin(struct waiting *w, struct peer *p)
 	struct tx_plan plan;
 	struct tx_frame frames[TX_MOST];
 	struct tx_secret secret;
-	uint32_t bundle = w->secret && p->bundles == BUNDLES_YES, limit = LONGEST_TIME, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
-	if (w->data && p) {
+	uint32_t bundle = w->secret && p->bundles == BUNDLES_YES, vht = p && is_vht_peer(p), limit = LONGEST_TIME, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
+	plan.width = WIDTH_20; w->a = w->b = NO_RATE;
+	if (w->data && vht && !bundle) { p->sent++; plan.rate[0] = RATE_24M; plan.rate[1] = RATE_6M; plan.tries[0] = 4; plan.tries[1] = 3; }	/* VHT only exists as a bundle */
+	else if (w->data && p) {
 		w->a = best(p, RATES); w->b = best(p, w->a); plan.tries[0] = bundle ? 1 : 2;
 		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = LONGEST_TIME / 2; }
-		if (bundle && micros[w->b] > micros[w->a] * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
+		if (bundle && cost(p, w->b) > cost(p, w->a) * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
 		plan.rate[0] = rates[w->a]; plan.rate[1] = rates[w->b]; plan.tries[1] = bundle ? 1 : 2;
+		if (bundle) plan.width = width_of(p);
+#ifdef EXPERIMENT
+		if (bundle && station_force.on) { plan.rate[0] = plan.rate[1] = station_force.rate; plan.width = station_force.width; }
+#endif
 	} else { plan.rate[0] = RATE_6M; plan.rate[1] = station_home() < 3000 ? RATE_1M : RATE_6M; plan.tries[0] = 4;	/* 802.11b only exists on 2.4 GHz */ plan.tries[1] = 3; }
 	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = 0; }
 	flying = plan.tries[0]; flight_n = 0;
@@ -295,7 +334,7 @@ static void begin(struct waiting *w, struct peer *p)
 		if (x != w) {
 			if (!bundle || !x->secret || x->peer != w->peer || flight_n == TX_MOST) break;
 			bytes += bundle_bytes(x->len);
-			if (bytes > 65535 || airtime(plan.rate[0], bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->window) break;
+			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->window) break;
 		} else bytes += bundle_bytes(x->len);
 		if (x->rounds++) x->frame[1] |= AGAIN;
 		frames[flight_n].data = x->frame; frames[flight_n].len = x->len;
@@ -314,6 +353,11 @@ static uint32_t landed(void)
 	if (!n) return 0;
 	n--; station_counts.attempts += n;
 	bundle = w->secret && p && p->bundles == BUNDLES_YES;
+	if (bundle) sent = transmit_carried(n > flying, flight_n);
+	for (uint32_t i = sent; i < flight_n; i++) {			/* was not on the air: this round does not count */
+		struct waiting *x = &waiting[flight[i]];
+		if (!--x->rounds) x->frame[1] &= ~AGAIN;
+	}
 	for (uint32_t i = 0; i < sent; i++) {
 		struct waiting *x = &waiting[flight[i]];
 		uint32_t good = bundle ? transmit_arrived(x->frame[22] >> 4 | x->frame[23] << 4) : ok;
@@ -322,7 +366,7 @@ static uint32_t landed(void)
 		else if (x->rounds >= (sent > 1 || bundle ? BUNDLE_ROUNDS : ROUNDS)) { bundle_counts.dropped++; finished(x, 2); }
 	}
 	if (bundle) { bundle_counts.arrived += arrived; bundle_counts.silent += !arrived; }
-	if (w->data && p) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
+	if (w->a != NO_RATE && p) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
 	flying = 0;
 	return 1;
 }

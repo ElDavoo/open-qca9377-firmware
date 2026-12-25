@@ -10,6 +10,7 @@ struct channel {
 };
 enum { MODE_11A = 0, MODE_11G = 1, MODE_11B = 2, MODE_HT20_5 = 4, MODE_HT20_2 = 5 };
 void radio_allowed(uint32_t dbm, uint32_t gain);		/* what the law allows on the next channel, from the host */
+uint32_t radio_power_wide(uint32_t rate, uint32_t width);
 uint32_t radio_power(uint32_t rate);			/* half dBm; 0: must not send */
 void radio_adapt(void);					/* again and again while receiving: thresholds against interference */
 uint32_t radio_number(uint32_t mhz);			/* of the channel */

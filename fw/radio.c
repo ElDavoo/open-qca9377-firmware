@@ -182,13 +182,17 @@ void rom_power_rates(struct channel *, uint16_t *, uint32_t, uint32_t), rom_powe
 static struct channel power_channel;
 static uint8_t allowed_dbm, allowed_gain;				/* nothing until the host says so: then nothing is sent */
 void radio_allowed(uint32_t dbm, uint32_t gain) { allowed_dbm = dbm; allowed_gain = gain; }
-/* half dBm for a rate as in transmit.h: 802.11b, OFDM, HT with one stream */
-uint32_t radio_power(uint32_t rate)
+/*
+ * Half dBm for a rate as in transmit.h, width 0-2: 20, 40, 80 MHz. The table: 4 rates 802.11b, 8 OFDM; HT 20 MHz with one stream (8) and two (8), the same for 40; VHT 20 MHz with one
+ * stream (10) and two (10), the same for 40 and 80
+ */
+uint32_t radio_power_wide(uint32_t rate, uint32_t width)
 {
 	const uint16_t *t = (const uint16_t *)RATE_POWER;
-	uint32_t p = rate & 0x80 ? t[12 + (rate & 7)] : rate & 0x40 ? t[rate & 3] : t[4 + (rate & 7)];
+	uint32_t p = (rate & 0xc0) == 0xc0 ? t[44 + 20 * width + (rate & 15)] : rate & 0x80 ? t[12 + 16 * width + (rate & 7)] : rate & 0x40 ? t[rate & 3] : t[4 + (rate & 7)];
 	return !allowed_dbm ? 0 : p > 2u * allowed_dbm ? 2u * allowed_dbm : p;
 }
+uint32_t radio_power(uint32_t rate) { return radio_power_wide(rate, 0); }
 uint32_t radio_number(uint32_t mhz) { return mhz == 2484 ? 14 : mhz < 3000 ? (mhz - 2407) / 5 : (mhz - 5000) / 5; }
 /* our address (frames to it are acknowledged), the network and our number in it. The mask: every bit of the address counts, or we would acknowledge what is meant for others */
 enum { OWN = 0x18000, NETWORK = 0x18008, OWN_MASK = 0x180e0 };
