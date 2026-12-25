@@ -3,4 +3,4 @@
 # usage: listen MHZ [VALUES]  - starts our radio on a channel; VALUES: file from values.py
 cd "$(dirname "$0")/.."
 if [ -n "$2" ]; then ./wifi.sh push $2; W="wload 0x428000 $(basename $2)" X="wload 0x42a000 $(basename $2)"; else W="winset 0x428000 0" X="winset 0x42a000 0"; fi
-scripts/bench "$W" "$X" "call rom_pool 0x430000 0x18000 0" "call radio_init" "call radio_channel $1" "call radio_channel $1" "win radio_results 4" 2>&1 | tail -2
+scripts/bench "$W" "$X" "call rom_memory 0x9c0000" "call rom_pool 0x458000 0x40000 0" "call radio_init" "call radio_channel $1" "call radio_channel $1" "win radio_results 4" 2>&1 | tail -2

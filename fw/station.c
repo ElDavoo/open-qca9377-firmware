@@ -286,7 +286,7 @@ static void begin(struct waiting *w, struct peer *p)
 		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = LONGEST_TIME / 2; }
 		if (bundle && micros[w->b] > micros[w->a] * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
 		plan.rate[0] = rates[w->a]; plan.rate[1] = rates[w->b]; plan.tries[1] = bundle ? 1 : 2;
-	} else { plan.rate[0] = RATE_6M; plan.rate[1] = RATE_1M; plan.tries[0] = 4; plan.tries[1] = 3; }
+	} else { plan.rate[0] = RATE_6M; plan.rate[1] = station_home() < 3000 ? RATE_1M : RATE_6M; plan.tries[0] = 4;	/* 802.11b only exists on 2.4 GHz */ plan.tries[1] = 3; }
 	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = 0; }
 	flying = plan.tries[0]; flight_n = 0;
 	for (uint32_t i = 0; i < count; i++) {

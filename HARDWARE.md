@@ -103,8 +103,26 @@ The ROM has it all: reset of the MAC (`0x9398c0`), register values for the band,
 - With the ROM's values the receiver is deaf above gain step 48 of 53 (limit in the lowest bits of `0x19e44`). Probably because the last stage of the preamplifier belongs to Bluetooth.
 - **`0x19e20` = `0x0a6bbbce` on 2.4 GHz** (in ath9k `AR_PHY_CCA_CTRL_0`). The ROM's tables leave `0x0a6803ce` there, and with that the beacons of our access point are 9 dB weaker: 1 to 3 Mbit/s instead of 60 in a bad hour. It is in
   no table, the closed firmware sets it while it runs. `0x19e6c` = 4 (instead of `0x24`) goes with it, about 1 dB or nothing.
-- The ROM's tables are for an earlier revision of the chip. The closed firmware has newer ones in its data, simple lists of (register, value); `scripts/tables.py` finds them by their shape: gain of the receiver (`0x1a000`-`0x1a1fc`), analogue
-  part (`0x6000`-`0x7414`), baseband (`0x19800`-`0x1a7e0`), gain of the transmitter (table behind `0x1a7f0` address, `0x1a7f4` data). Without them 13 % of the packets get lost and hardly any data gets through.
+
+**The register tables.** The ROM's tables are for an earlier revision of the chip. It loads them through a list of 50 places at `0x413640`, each two words: rows << 16 | kind << 8 | 1, address. The closed firmware puts newer ones there. A row is a
+register followed by: kind 0 one value; kind 2 the values for 2.4 and 5 GHz; kind 1 those for 2.4 GHz 20 and 40 MHz, 5 GHz 20, 40 and 80 MHz.
+
+| Place | |
+|---|---|
+| 1, 3 | MAC (3: by band) |
+| 2, 4, 14 | baseband (4: by band, 14: by width) |
+| 5 | analogue part, only if `0x6014` is not `0xcc008711` yet |
+| 6, 10 | gain of the receiver and its limits. Two versions, chosen by the board data, **not** by the band: bits 0-2 of byte `0xe7` (5 GHz) or `0x167` (2.4 GHz) |
+| 8, 9, 11 | gain of the transmitter (9: written through `0x1a7f0` address, `0x1a7f4` data). Two versions, bits 4-6 of the same bytes |
+| 17-20 | filters, through `0x19894`/`0x19898`; 17 and 19 or 18 and 20, depending on bit 10 of `0x1a208` |
+| 21, 23, 49 | more filters, transmitter, supply |
+
+Then on 5 GHz ten analogue registers get values for each 50 MHz from 4800 MHz on (ROM: `0x9575d0`), and what follows in the ROM builds on all this. So the tables have to be loaded at that point: our function `tables_load()` is called through the
+pointer at `0x4131b0`. Written later, they destroy the settings for 5 GHz. `scripts/tables.py` finds the newer tables in the closed firmware. With the ROM's old ones 13 % of the packets get lost on 2.4 GHz.
+
+**The synthesizer.** `0x61a4`: bits 2-9 whole part, 10-31 fraction, bit 0 there is one, bit 1 hold while writing. Frequency = (whole + fraction / 2^22) * crystal * 3 * (d + 1) / 20, on 2.4 GHz / 40, crystal in units of 100 kHz (480). d is in `0x61bc`: bits
+28-30 for 2.4 GHz, 25-27 up to 5300 MHz, 22-24 above. That gives 72 MHz a step on 2.4 GHz and 144 on 5 GHz. `0x6194` bits 2-3: range, with limits at 5050, 5300 and 5700 MHz. **The ROM's function (`0x940980`) calculates with 4 instead of 3 on
+5 GHz and tunes to 4170 MHz instead of 5560**: replace it through the pointers at `0x413860` and `0x413864`.
 
 The control register of the calibrations is `0x1a2c4`, in ath9k `AR_PHY_AGC_CONTROL`: bit 0 gain, 1 noise floor, 11 offset, 15 `ENABLE_NF`, 16 filter, 17 `NO_UPDATE_NF`, 19 carrier leak, 20
 peak detector.
@@ -248,7 +266,9 @@ that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
 
 ## Not understood yet
 
-- 5 GHz: the ROM's values give 420 broken frames per second and no beacon, the original's give silence.
+- 2.4 GHz: with the newer gain table (place 6) already there while the ROM sets up the channel the receiver gets stuck at once: no frames, no errors, never busy. Written after that it is fine, also through another calibration. With the newer
+  limits (place 10) it always gets stuck.
+- 5180 and 5260 MHz: 30000 false starts per second, on 5560 MHz only 1400.
 - Gain above step 48, see above.
 - The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.
 - About 300 register values that the original sets differently from the ROM: most make no measurable difference.

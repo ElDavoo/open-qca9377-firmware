@@ -8,4 +8,4 @@ N=$(iw dev wlan0 scan dump 2>/dev/null | awk -v b="$B" '/^BSS/{on=index($2,b)==1
 P=$(awk -v n="$N" 'index($0,"name=\"SSID\"") && index($0,"&quot;" n "&quot;"){on=1} on&&/name="PreSharedKey"/{sub(/.*&quot;/,"",$0) ; print; exit}' $F | sed 's/&quot;.*//; s/<\/string>.*//')
 [ "$P" ] || P=$(awk -v n="$N" 'index($0,"name=\"SSID\"") && index($0,n){on=1} on&&/name="PreSharedKey"/{print; exit}' $F | sed 's/.*>&quot;//; s/&quot;<.*//')
 [ "$P" ] || { echo "no saved password"; exit 1; }
-cmd wifi connect-network "$N" wpa2 "$P" > /dev/null 2>&1 && echo "asked"
+cmd wifi connect-network "$N" wpa2 "$P" -b any > /dev/null 2>&1 && echo "asked"

@@ -4,8 +4,7 @@
 #include "radio.h"
 #include "station.h"
 void rom_pool(uint32_t, uint32_t, uint32_t);
-extern const uint32_t values_2g[];
-const uint32_t *radio_values[2] = { values_2g, 0 };		/* registers that differ from the ROM's values; 5 GHz: still those of the ROM */
+const uint32_t *radio_values[2];
 struct { uint32_t magic, count, last[64][4], radio, stack, pool; } notes ALIGNED;
 void note(uint32_t what, uint32_t a, uint32_t b)
 {

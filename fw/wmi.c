@@ -33,7 +33,7 @@ void wmi_ready(void)
 	u32(0); u32(68); u32(1);			/* memory of the host, channels in a scan, board */
 	zeros(32 - 21);
 	part(TAG_REG_CAPS, 36);
-	u32(0); u32(0x210024); u32(0x833a); u32(63); u32(7); u32(3008); u32(8077); u32(2312); u32(2732);
+	u32(0); u32(0x210024); u32(0x833a); u32(63); u32(7); u32(2312); u32(2732); u32(4920); u32(6100);	/* from ... to, MHz: outside of it the driver switches the channels off */
 	part(TAG_ARRAY_U32, 128);			/* services, four bits in each word */
 	zeros(32);
 	part(TAG_ARRAY_STRUCT, 0);

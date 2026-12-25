@@ -5,7 +5,7 @@
 [ -f "$1" ] || { sed -n 3,4p "$0"; exit 1; }
 O=$(realpath "$1"); V=$(realpath "${VALUES:-/dev/null}"); cd "$(dirname "$(realpath "$0")")/../fw" || exit 1; mkdir -p ../out
 if [ "$VALUES" ]; then cp "$V" ../out/values.c; else python3 ../scripts/tables.py "$O" ../out/values.c > /dev/null || { echo "NOT BUILT"; exit 1; }; fi
-./build.sh ../out/fw.elf main.c mbox.c htc.c htt.c wmi.c scan.c station.c ccmp.c radio.c receive.c transmit.c keys.c bluetooth.c monitor.c ../out/values.c 2>&1 | grep -E 'error|undefined|unused|implicit|multiple'
+./build.sh ../out/fw.elf main.c mbox.c htc.c htt.c wmi.c scan.c station.c ccmp.c radio.c receive.c transmit.c keys.c bluetooth.c monitor.c tables.c ../out/values.c 2>&1 | grep -E 'error|undefined|unused|implicit|multiple'
 [ "${PIPESTATUS[0]}" = 0 ] || { rm -f ../out/firmware-sdio-5.bin; echo "NOT BUILT"; exit 1; }
 cd ..; rm -f out/firmware-sdio-5.bin; python3 scripts/checklit.py out/fw.elf && python3 scripts/image.py replace "$O" out/fw.elf out/firmware-sdio-5.bin || { echo "NOT BUILT"; exit 1; }
 E=$(python3 scripts/image.py symbol out/fw.elf bss_end); P=$(grep -oE 'rom_pool\(0x[0-9a-f]+' fw/main.c | tail -1 | cut -d'(' -f2); [ $((E)) -le $((P)) ] || { rm -f out/firmware-sdio-5.bin; echo "NOT BUILT: variables up to $E, pool from $P"; exit 1; }

@@ -4,12 +4,13 @@
  * chip it wants a function that fills a state and gives a table of functions; the vendor has that in the closed firmware, this is ours.
  */
 #include "radio.h"
+#include "tables.h"
 void *rom_alloc(uint32_t, uint32_t);
 void *rom_board(void);
 void rom_pool(uint32_t, uint32_t, uint32_t), rom_delay(uint32_t);
 uint32_t rom_radio_attach(void *, uint8_t *), rom_radio_reset(struct channel *, uint32_t, uint32_t, uint32_t);
 void rom_ops_a(void *), rom_ops_b(void *), rom_ops_c(void *), rom_ops_d(void *), rom_default_part(void);
-enum { CHIP_ATTACH = 0x407db0, CHIP_OPS = 0x407d98, CHIP_OPS2 = 0x407dac, DEFAULT_PART = 0x413808, STATE_SIZE = 0xed0, CHANNELS = 0x4137e0 };
+enum { LOAD_TABLES = 0x4131b0, CHIP_ATTACH = 0x407db0, CHIP_OPS = 0x407d98, CHIP_OPS2 = 0x407dac, DEFAULT_PART = 0x413808, STATE_SIZE = 0xed0, CHANNELS = 0x4137e0 };
 enum { QUEUES = 0x4085c0, TX_QUEUES = 0x4085c4, THIRD = 0x4085c8, ANTENNAS = 0x4082ac, POWER = 0x407f20, QUEUES_RESET = 0x408288 };
 enum { CONVERTER0 = 0x6284, CLOCK_ON = 1 << 19, CLOCK_RUN = 1 << 18, CLOCK_TEST = 1 << 17, RX_DELAY = 0x1a254, BASEBAND = 0x1a20c, ANTENNAS_RX = 0x1a2a0, ANTENNAS_CAL = 0x1a2c0,
 	LEVEL_CONTROL = 0x1a2c4, RESETS = 0x1000, ANALOGUE_RESET = 1 << 6 };
@@ -136,7 +137,7 @@ uint32_t radio_calibrate(uint32_t what, uint32_t only)
 static uint32_t nothing1(void) { SEEN(1); return 0; }
 static uint32_t nothing2(void) { SEEN(2); return 0; }
 static uint32_t nothing3(void) { SEEN(3); return 0; }		/* which of two stored channels */
-/* the tables in the ROM are those of an earlier revision of the chip: values.c has what is different on this one. Pairs of register and value, 0 ends it */
+/* for experiments: values that are written after the tables (tables.c). Pairs of register and value, 0 ends it */
 static uint32_t newer_values(void)
 {
 	SEEN(4);
@@ -220,6 +221,32 @@ static void power(struct channel *c, uint32_t limit, uint16_t *result)
 	rom_power_temperature(c);
 }
 void radio_temperature(void) { if (power_channel.freq) rom_power_temperature(&power_channel); }
+/*
+ * The synthesizer. The ROM's function calculates for an earlier revision of the chip, whose divider on 5 GHz was 4 instead of 3: with it we would listen at 4170 MHz instead of 5560.
+ * Frequency = (whole + fraction / 2^22) * crystal * 3 * (divider + 1) / 20, on 2.4 GHz / 40. The divider for each range is in DIVIDERS. SYNTH: whole << 2, fraction << 10, bit 0: there is
+ * a fraction, bit 1: hold while it is written. Checked with the values the original leaves behind.
+ */
+enum { SYNTH = 0x61a4, SYNTH_HOLD = 1 << 1, SYNTH_LOW = 0x61a8, SYNTH_START = 0x61b8, DIVIDERS = 0x61bc, RANGE = 0x6194, BAND = 0x6284, CRYSTALS = 0x413850, SET_CHANNEL = 0x413860 };
+static void synthesizer(const struct channel *c, uint32_t crystal)
+{
+	uint32_t f = c->middle, low = f < 4800, d = get(DIVIDERS), range = low || f < 5050 ? 0 : f < 5300 ? 1 : f < 5700 ? 2 : 3, by, whole, rest, part = 0, less = low ? 16 : 18;
+	if (crystal == ~0u) return;
+	change(SYNTH_START, 1 << 2, 0); change(SYNTH_START, 0, 1 << 2);
+	if (low) change(SYNTH_LOW, 0, 1u << 31);
+	d = low ? d >> 28 & 7 : range < 2 ? d >> 25 & 7 : d >> 22 & 7;
+	by = ((const uint16_t *)CRYSTALS)[crystal] * 3 * (d + 1);
+	f *= low ? 40 : 20;
+	whole = f / by; rest = f % by;
+	for (uint32_t i = 0; i < 22; i++) { rest *= 2; part = part * 2 + (rest >= by); if (rest >= by) rest -= by; }
+	part += 2 * rest >= by;
+	if (part < less) { whole--; part += 1 << 22; }		/* the original is always a little lower */
+	part -= less;
+	change(SYNTH, 0, SYNTH_HOLD);
+	change(BAND, 1 << 16, low << 16); change(BAND, 0, 1 << 17);
+	change(RANGE, 3 << 2, range << 2);
+	put(SYNTH, part << 10 | (whole & 0xff) << 2 | SYNTH_HOLD | (part != 0));
+	change(SYNTH, SYNTH_HOLD, 0);
+}
 static void queues(void) { SEEN(11); }		/* the queues for sending after a reset: none yet */
 /* once after power on: supply and clocks of the radio on this chip (type 0xe in the upper bits of 0x8f0). What the single bits mean is not known */
 static void radio_supply(void)
@@ -245,6 +272,7 @@ int radio_init(void)
 	REG(CHIP_ATTACH) = (uint32_t)chip_attach;
 	REG(QUEUES) = 0x9481fc; REG(TX_QUEUES) = 0x949fd0; REG(THIRD) = 0x94ae28;	/* more parts of the ROM that are only reached through pointers */
 	if (!rom_radio_attach(rom_board(), radio_mac)) return 0;
+	REG(LOAD_TABLES) = (uint32_t)tables_load; REG(SET_CHANNEL) = REG(SET_CHANNEL + 4) = (uint32_t)synthesizer;
 	REG(ANTENNAS) = (uint32_t)antennas;
 	REG(POWER) = (uint32_t)power;
 	REG(QUEUES_RESET) = (uint32_t)queues;
@@ -314,7 +342,7 @@ void radio_adapt(void)
 }
 enum { SHARE = 0xf0ac, SHARE_2G = 0x1f6d, SHARE_5G = 0x81d6d, SHARE2 = 0xf148, SHARE2_ON = 0x12080003 };
 /* neither in the ROM's tables nor in the newer ones; the original has them set while it runs. ath9k calls the first one AR_PHY_CCA_CTRL_0. Beacons are 8 to 9 dB stronger with them */
-enum { BUSY_LEVELS = 0x19e20, BUSY_LEVELS_2G = 0xa6bbbce, GAIN_WAY = 0x19e6c, GAIN_WAY_2G = 4 };
+enum { BUSY_LEVELS = 0x19e20, BUSY_LEVELS_2G = 0xa6bbbce, GAIN_WAY = 0x19e6c, GAIN_WAY_BOTH = 4 };
 uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 {
 	static uint32_t started;
@@ -322,7 +350,8 @@ uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 	started = 1;
 	if (!channel_wide(freq, middle, mode)) return 0;
 	put(SHARE, freq < 3000 ? SHARE_2G : SHARE_5G); put(SHARE2, SHARE2_ON);
-	if (freq < 3000) { put(BUSY_LEVELS, BUSY_LEVELS_2G); put(GAIN_WAY, GAIN_WAY_2G); }
+	if (freq < 3000) { put(BUSY_LEVELS, BUSY_LEVELS_2G); tables_gain(); }
+	put(GAIN_WAY, GAIN_WAY_BOTH);
 	immunity(radio_immunity.level < USUAL ? USUAL : radio_immunity.level);
 	put(BASEBAND, 0); rom_delay(10); put(BASEBAND, 1);
 	return 1;

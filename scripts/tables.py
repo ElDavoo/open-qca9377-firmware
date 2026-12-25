@@ -1,40 +1,67 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""usage: tables.py FILE OUT.c   - takes the settings that this revision of the chip needs out of the closed firmware FILE (container firmware-sdio-5.bin of your device): out/values.c
-The ROM of the chip has tables of its own for its registers, but for an earlier revision. The closed firmware brings newer ones: lists of pairs (register, value) in its data. They are the
-vendor's, so they are not in this repository, and this program looks for them by their shape: the first and last register and roughly how many. Gain tables of the transmitter are written through
-two registers, address and data (0x1a7f0, 0x1a7f4). Only what differs from the ROM is needed, but the rest does no harm."""
+"""usage: tables.py FILE [OUT.c]   - takes the settings that this revision of the chip needs out of the closed firmware FILE (container firmware-sdio-5.bin of your device): out/values.c
+The ROM of the chip has tables for its registers, but for an earlier revision. The closed firmware brings newer ones in its data, built like the "ini" tables of ath9k. They are the vendor's,
+so they are not in this repository, and this program looks for them. For most there is a list of 50 places, each (rows << 16 | kind << 8 | 1, address); fw/tables.h explains the kinds. The
+gain tables, two of each for different types of boards, are not in the list: they are found by their registers. Those of the transmitter are written through two registers, address and data
+(0x1a7f0, 0x1a7f4). Without OUT.c it only shows what it finds."""
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__))); import image
-POINTER, DATA = 0x1a7f0, 0x1a7f4
-# name, first and last register, number of pairs from ... to, which one of several alike
-WANTED = [('receiver gain', 0x1a000, 0x1a1fc, 120, 130, 0), ('analogue part', 0x6000, 0x7414, 130, 150, 0), ('baseband', 0x19800, 0x1a7e0, 230, 260, 0),
-          ('transmitter gain', POINTER, DATA, 97, 97, 0), ('transmitter', POINTER, DATA, 45, 60, 0)]
-# limits of the receiver gain (up to step 53 instead of 48) and what belongs to them: with our setting of the preamplifier, which is shared with Bluetooth, the receiver is deaf with 0x19e44.
-# 0x19e10 is set by radio_adapt()
-NOT = {0x19e10, 0x19e44, 0x19e48, 0x19e80}
-def register(x): return x % 4 == 0 and (0x6000 <= x < 0x6800 or 0x7400 <= x < 0x7500 or 0x19800 <= x < 0x1ac00)
-def tables(segments):
-    r = []
-    for base, d in segments:
-        for off in (0, 4):
-            w = [struct.unpack_from('<II', d, o) for o in range(off, len(d) - 7, 8)]; i = 0
-            while i < len(w):
-                k = 0
-                while i + k < len(w) and register(w[i + k][0]): k += 1
-                if k >= 40 and sum(register(v) for a, v in w[i:i + k]) < k / 2: r.append((base + off + 8 * i, w[i:i + k]))
-                i += max(k, 1)
-    return sorted(r)
+POINTER, DATA, ANY = 0x1a7f0, 0x1a7f4, 0xff
+WORDS = {0: 2, 1: 6, 2: 3}							# in a row of each kind
+class Tables:
+    def __init__(self, segments): self.seg = segments; self.w = [(b, struct.unpack_from(f'<{len(d) // 4}I', d)) for b, d in segments]
+    def words(self, a, n):
+        for b, w in self.w:
+            if b <= a and a + 4 * n <= b + 4 * len(w): return w[(a - b) // 4:(a - b) // 4 + n]
+    def rows(self, h, p):
+        """the words of a table of the list, None: this is no entry of the list"""
+        n, k = h >> 16, h >> 8 & 0xff
+        if h & 0xff != 1 or k not in WORDS or not 1 <= n < 600 or p % 4: return None
+        w = self.words(p, n * WORDS[k])
+        return w if w and all(0x1000 <= x < 0x30000 and x % 4 == 0 for x in w[::WORDS[k]]) else None
+    def list(self):
+        """{place: (kind, words)}. The list is where most entries are; place 2 begins with 0x19800"""
+        best = {}
+        for b, w in self.w:
+            for i in range(len(w) - 100):
+                r = self.rows(w[i + 4], w[i + 5])
+                if not r or r[0] != 0x19800: continue
+                f = {n: (w[i + 2 * n] >> 8 & 0xff, r) for n in range(50) for r in [self.rows(w[i + 2 * n], w[i + 2 * n + 1])] if r}
+                if len(f) > len(best): best = f
+        return best
+    def find(self, step, *registers):
+        """addresses of tables with these registers in every step-th word"""
+        return [b + 4 * i for b, w in self.w for i in range(len(w) - step * len(registers) + 1) if all(w[i + step * k] == r for k, r in enumerate(registers))]
 def find(segments):
-    t = tables(segments); out = []
-    for name, a, b, lo, hi, which in WANTED:
-        f = [x for x in t if x[1][0][0] == a and x[1][-1][0] == b and lo <= len(x[1]) <= hi]
-        if len(f) <= which: sys.exit(f'{name}: no such table in this file. The tables of other versions may look different')
-        print(f'{name}: {len(f[which][1])} values from {f[which][0]:#x}' + (f' (first of {len(f)})' if len(f) > 1 else '')); out += [(r, v) for r, v in f[which][1] if r not in NOT]
-    return out
+    """[(place, kind, type, words)], the values for each channel and those that depend on the type"""
+    t = Tables(segments); out = [(n, k, ANY, w) for n, (k, w) in sorted(t.list().items())]
+    if len(out) < 10: sys.exit('no list of tables in this file: that of other versions may look different')
+    send = [a for a in t.find(2, POINTER, DATA, DATA, DATA) if set(t.words(a, 194)[2::2]) == {DATA}][:2]
+    def two(place, kind, rows, step, *registers):				# the last two before those of the transmitter: type 1, then the other
+        f = [a for a in t.find(step, *registers) if a < send[0]][-2:]
+        for a, typ in zip(f, (1, 0)): out.append((place, kind, typ, t.words(a, rows * WORDS[kind])))
+    gain = [a for a in t.find(2, *range(0x1a000, 0x1a200, 4))][:2]
+    for a, typ in zip(gain, (1, 0)): out.append((6, 0, typ, t.words(a, 256)))
+    two(8, 0, 11, 2, 0x1a2dc, 0x1a2e0, 0x1a2e4, 0x1a2e8, 0x1a670)
+    for a, typ in zip(send, (1, 0)): out.append((9, 0, typ, t.words(a, 194)))
+    two(10, 2, 2, 3, 0x19e44, 0x19e48); two(11, 2, 2, 3, 0x1a410, 0x1a420)
+    same = lambda a: len({x >> 20 for x in t.words(a + 4, 25)}) < 14
+    ch = [a for a in t.find(26, 0x6194, 0x6228, 0x6254) if same(a)]; more = [a for a in t.find(1, 0x626c) if t.words(a, 26) and same(a) and min(t.words(a + 4, 25)) > 0xffffff]
+    if len(out) < 20 or not ch or len(more) != 2: sys.exit('a table is missing in this file: that of other versions may look different')
+    return sorted(out, key=lambda x: x[0]), t.words(ch[0], 9 * 26), (t.words(more[1], 26), t.words(more[0], 26))
+def load(file):
+    fw = dict(image.elements(open(file, 'rb').read()))['fw']
+    return [(a, d) for a, d, n in image.segments(fw) if d]
 if __name__ == '__main__':
-    fw = dict(image.elements(open(sys.argv[1], 'rb').read()))['fw']
-    v = find([(a, d) for a, d, n in image.segments(fw) if d])
+    out, channel, gain = find(load(sys.argv[1]))
+    if len(sys.argv) < 3:
+        for p, k, t, w in out: print(f'place {p:2}: {len(w) // WORDS[k]:3} rows from {w[0]:#x}, kind {k}' + (f', type {t}' if t != ANY else ''))
+        sys.exit()
+    hexes = lambda w: ', '.join(f'{x:#x}' for x in w)
     with open(sys.argv[2], 'w') as f:
-        f.write('/* made by scripts/tables.py from the closed firmware: not for the repository */\n#include <stdint.h>\nconst uint32_t values_2g[] = {\n')
-        f.writelines(f'\t{a:#x}, {x:#x},\n' for a, x in v); f.write('\t0 };\n')
+        f.write('/* made by scripts/tables.py from the closed firmware: not for the repository */\n#include "../fw/tables.h"\n')
+        for i, (p, k, t, w) in enumerate(out): f.write(f'static const uint32_t t{i}[] = {{ {hexes(w)} }};\n')
+        f.write('const struct table tables[] = {\n' + ''.join(f'\t{{ {p}, {k}, {t:#x}, {len(w) // WORDS[k]}, t{i} }},\n' for i, (p, k, t, w) in enumerate(out)) + '\t{ 0 } };\n')
+        f.write('const uint32_t channel_values[CHANNEL_REGISTERS][CHANNEL_COLUMNS] = {\n' + ''.join(f'\t{{ {hexes(channel[i:i + 26])} }},\n' for i in range(0, 234, 26)) + '};\n')
+        f.write('const uint32_t channel_gain[2][CHANNEL_COLUMNS] = {\n' + ''.join(f'\t{{ {hexes(g)} }},\n' for g in gain) + '};\n')

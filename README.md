@@ -3,7 +3,7 @@
 A free firmware, written from scratch, for the **Qualcomm Atheros QCA9377** (hw1.1, 802.11ac, one antenna, Wi-Fi + Bluetooth), used with Linux's unmodified `ath10k_sdio` driver. We found no other open one for a chip that
 `ath10k` supports. About 50 KB instead of the 604 KB of the closed `firmware-sdio-5.bin`.
 
-It connects to WPA2 networks on 2.4 GHz and is used in Android 17 (LineageOS 24, Linux 7.3) on a Samsung Galaxy Tab A 10.1 (2016), SM-T585.
+It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (LineageOS 24, Linux 7.3) on a Samsung Galaxy Tab A 10.1 (2016), SM-T585.
 
 > **Early work.** Good for looking into the chip and for joining in, not yet for daily use. See what is missing below.
 
@@ -12,13 +12,16 @@ It connects to WPA2 networks on 2.4 GHz and is used in Android 17 (LineageOS 24,
 | | |
 |---|---|
 | Scan, connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
-| 802.11b/g/n, 20 and 40 MHz, bundles (A-MPDU) in both directions | works, 2.4 GHz |
-| Data rate, far from the router, one after the other | to the tablet 63 and 20 Mbit/s (closed firmware: 33 and 16), up to 74 in single seconds; from it 13 and 14 (16 and 24) |
+| 2.4 GHz: 802.11b/g/n, 20 and 40 MHz, bundles (A-MPDU) in both directions | works |
+| 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz; sending only with 20 MHz and the rates of 802.11n so far |
+| TCP on 5 GHz, 80 MHz | to the tablet 94 to 99 Mbit/s (closed firmware: 108), from it 41 to 43 (82) |
+| TCP on 2.4 GHz, far from the router, one after the other; it varies a lot | to the tablet 55 Mbit/s (closed firmware: 10 and 53), from it 39 (33 and 37) |
+| Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** 5 GHz (does not receive yet) and with it 802.11ac; WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
+**Missing:** sending with 40 and 80 MHz and the rates of 802.11ac; WPA3 and protected management frames are untested; access point, monitor mode, power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
 networks: the closed firmware may hear further); calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
@@ -47,6 +50,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/mbox.c`, `htc.c`, `wmi.c`, `htt.c` | the host: mailboxes, services, commands, data frames |
 | `fw/station.c` | networks, keys, the queue, bundles, choice of the rate |
 | `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
+| `fw/tables.c` | settings of the radio, from the closed firmware of your device |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
 | `fw/scan.c` | searching |
 | `fw/ccmp.c` | encryption in software, for what the hardware does not do |
