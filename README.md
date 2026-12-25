@@ -86,6 +86,8 @@ They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the
 | `scripts/speed`, `rates`, `bundles`, `watch`, `notes`, `crash` | data rate, counters, events and crashes of the running firmware |
 | `scripts/better`, `live`, `compare` | does another register value receive better? Measured in turns, because the air changes by the minute |
 | `scripts/ask`, `tune`, `listen`, `meter`, `busy`, `bursts` | the radio without a driver: `lab/`, `t/radio.c` |
+| `scripts/heard`, `t/overhear.sh` | monitor mode: what is in a capture |
+| `scripts/tweak.py` | sends with a certain rate and changed descriptors, see "Not understood yet" in `HARDWARE.md` |
 | `scripts/image.py`, `dis.py`, `tables.py` | firmware containers, an Xtensa disassembler, the vendor's register tables |
 | `test/run.sh` | tests on the PC: encryption against OpenSSL, checksums |
 
