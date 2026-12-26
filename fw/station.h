@@ -22,5 +22,9 @@ void station_leave(void);			/* a scan takes the radio */
 void station_return(void);
 const uint8_t *station_mac(uint32_t vdev);
 uint32_t station_traffic(void);			/* frames in both directions so far */
+uint32_t station_quiet(void);			/* nothing to send, nothing received */
+enum { NO_LINK = ~0u };
+uint32_t station_link(void);			/* the vdev, if it is the only one and connected to an access point */
+uint32_t station_tell(uint32_t sleeping);	/* tells the access point. Result 1: it has answered */
 uint32_t station_home(void);			/* MHz, 0: none */
 #endif

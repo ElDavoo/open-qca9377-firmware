@@ -4,6 +4,7 @@
 #include "fw.h"
 #include "radio.h"
 #include "station.h"
+enum { CLOCK = 0x1054, AWAKE = 500 };	/* the processor rests after so many microseconds without anything to do */
 void rom_pool(uint32_t, uint32_t, uint32_t);
 const uint32_t *radio_values[2];
 struct { uint32_t magic, count, last[64][4], radio, stack, pool; } notes ALIGNED;
@@ -16,7 +17,7 @@ void note(uint32_t what, uint32_t a, uint32_t b)
 /* the transmit power follows the temperature */
 static void temperature(void)
 {
-	enum { CLOCK = 0x1054, EVERY = 2000000 };
+	enum { EVERY = 2000000 };
 	static uint32_t last;
 	if (!station_home() || scan_away() || get(CLOCK) - last < EVERY) return;
 	last = get(CLOCK);
@@ -38,8 +39,13 @@ __attribute__((section(".text.start"))) void start(void)
 	/* asks the driver to count credits for data frames; it looks here when it connects (hi_acs_flags in ath10k's targaddrs.h) */
 	put(0x4008c0, get(0x4008c0) | 1 << 17);
 	mbox_init();
+	rest_start();
 	htc_ready();
-	for (;;) {
+	for (uint32_t last = get(CLOCK);;) {
+		if (!station_quiet() || !mbox_quiet() || !mbox_idle() || scan_on()) last = get(CLOCK);
+		uint32_t quiet = get(CLOCK) - last, most = quiet || scan_on() ? power_run() : 0;
+		if (most && quiet > AWAKE) rest(most < LONGEST_REST ? most : LONGEST_REST);
+		rest_watch();
 		monitor_run();
 		mbox_run();
 		htt_run();

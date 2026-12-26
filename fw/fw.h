@@ -10,6 +10,7 @@ void mbox_init(void);
 void mbox_run(void);
 uint32_t mbox_free(void);
 uint32_t mbox_idle(void);
+uint32_t mbox_quiet(void);
 void htt_run(void);
 extern uint32_t mbox_bundles;
 uint8_t *mbox_get(uint32_t box, uint32_t *len, uint32_t *number);
@@ -37,6 +38,7 @@ void wmi_ready(void);
 void wmi_receive(uint8_t *m, uint32_t len);
 
 void wmi_scan_event(uint32_t event, uint32_t reason, uint32_t mhz, uint32_t request, uint32_t id, uint32_t vdev);
+void wmi_lost(uint32_t vdev);			/* no beacons any more */
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles);
 void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t snr);	/* passes a received management frame on */
 
@@ -59,4 +61,16 @@ static inline uint16_t get16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static inline uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline void put16(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; }
 static inline void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
+/* rest.c */
+struct rest { uint32_t n, us, dozes, ticks, wake_ticks; };
+extern struct rest rest_counts;
+void rest_start(void);
+uint32_t rest_crash(uint32_t what);		/* gives up: the host starts us again */
+void rest_watch(void);			/* the main loop is alive */
+void rest(uint32_t us);			/* the processor stops, at most this long */
+void doze(uint32_t us);			/* the radio too: only the timer and the host wake us */
+/* power.c */
+enum { LONGEST_REST = 10000 };
+void power_mode(uint32_t on), power_inactive(uint32_t ms), power_connected(void), power_active(void), power_frame(uint32_t group, uint32_t flags);
+uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid), power_run(void);
 #endif

@@ -11,8 +11,8 @@ def state(port):
     for who, c in (('here  ', ['ss', '-tin', 'dport', '=', f':{port}']), ('tablet', A + [f'ss -tin sport = :{port}'])):
         print('   ', who, ' '.join(re.findall(KEEP, subprocess.run(c, capture_output=True, text=True).stdout)))
 def run(down):
-    port = random.randrange(20000, 60000); c = f'nc -l -p {port} ' + ('> /dev/null' if down else '< /dev/zero')
-    p = subprocess.Popen(A + [f'timeout {T + 6} sh -c "{c}"'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1); n = m = 0; marks = []
+    port = random.randrange(20000, 60000); c = f'timeout {T + 6} nc -l -p {port} ' + ('> /dev/null' if down else '< /dev/zero')
+    p = subprocess.Popen(A + [c], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1); n = m = 0; marks = []
     try: s = socket.create_connection((ip[1], port), 6)
     except OSError as e: p.kill(); print('no connection:', e); return
     s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144); s.settimeout(3); t = last = time.time(); block = bytes(65536); stall = 0

@@ -27,3 +27,7 @@ rom_ring_get = 0x938cf0;	/* (ring): where the hardware is */
 rom_ring_on = 0x938a70;		/* (ring) */
 rom_rings_on = 0x938b88;	/* (1) */
 rom_receiver_on = 0x9383d8;
+/* interrupts */
+rom_irq_attach = 0x91482c;	/* (number, handler, its argument) */
+rom_irq_also = 0x914988;		/* (number, bits): which ones are switched off when this one comes and the handler returns 2 */
+rom_power_state = 0x941090;	/* 1: MAC, baseband and radio awake, 3: they sleep */

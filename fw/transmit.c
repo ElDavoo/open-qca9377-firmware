@@ -6,8 +6,8 @@
 #include "hw.h"
 enum { QUEUE = 5, QUEUE_START = 0x10800, QUEUE_BUSY = 0x10840, QUEUE_STOP = 0x10880, QUEUE_MODE = 0x109c0, QUEUE_MASK = 0x11000, QUEUE_ACCESS = 0x11040, QUEUE_RETRY = 0x11080, QUEUE_PAUSE = 0x11100,
 	ANSWER_POWER = 0x180e8, CLOCK = 0x1054 };
-struct tx descriptor __attribute__((aligned(16)));
-struct tx_report report __attribute__((aligned(16)));
+struct tx descriptor __attribute__((aligned(256)));		/* to their size: see struct desc in hw.h */
+struct tx_report report __attribute__((aligned(128)));
 static struct tx_part part[TX_MOST];
 static struct tx_piece piece[TX_MOST];
 static uint32_t open_key[28] = { KEY_OPEN << 16 };	/* the hardware reads this record for every frame; without it the queue stands still */

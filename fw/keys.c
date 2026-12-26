@@ -5,7 +5,7 @@
 enum { PLACES = 128, SKIP = 16, TABLE = 0x1867c, TABLE_PLACES = 0x18680, TABLE_SKIP = 0x18684, TABLE_HOW = 0x18688 };
 enum { VALID = 1u << 31, GROUP = 1 << 18, NUMBER = 16 };
 struct entry { uint32_t low, high, record; };			/* address 4 + 2 bytes, key number << 16 | group | valid */
-struct entry key_table[PLACES + SKIP] __attribute__((aligned(16)));
+struct entry key_table[PLACES + SKIP] __attribute__((aligned(2048)));	/* none across a multiple of 4 KB, see struct desc in hw.h */
 static uint32_t place(uint32_t high, uint32_t number, uint32_t group)
 {
 	uint32_t v = high << 9 | number << 5 | group << 4;

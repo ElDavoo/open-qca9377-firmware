@@ -10,6 +10,7 @@ static inline void put(uint32_t a, uint32_t v) { REG(a) = v; barrier(); }
 static inline uint32_t get(uint32_t a) { barrier(); return REG(a); }
 static inline uint32_t cycles(void) { uint32_t c; __asm__ volatile("rsr %0, ccount" : "=a"(c)); return c; }
 static inline uint32_t irq_off(void) { uint32_t ps; __asm__ volatile("rsil %0, 5" : "=a"(ps)); return ps; }
+static inline void irq_on(void) { __asm__ volatile("rsil a2, 0" ::: "a2"); }
 static inline void irq_set(uint32_t ps) { __asm__ volatile("wsr %0, ps; rsync" :: "a"(ps)); }
 
 /* Mailbox DMA: four mailboxes, two rings of descriptors each */
@@ -20,7 +21,7 @@ enum { MBOX = 0x8000 };
 #define MBOX_RX_CTL(n)  (MBOX + 0x24 + 0x10 * (n))
 enum { MBOX_START = 2, MBOX_RESUME = 4 };
 enum { MBOX_INT = MBOX + 0x58, MBOX_INT_ENABLE = MBOX + 0x5c };	/* 28 + n: sent, 24 + n: received; cleared by writing 1 */
-struct desc { volatile uint32_t ctl; void *volatile buf; struct desc *volatile next; };
+struct desc { volatile uint32_t ctl; void *volatile buf; struct desc *volatile next; } __attribute__((aligned(16)));	/* 12 bytes, but none may lie across a multiple of 4 KB */
 #define DESC_OWN  (1u << 31)				/* the hardware's turn */
 #define DESC_END  (1u << 30)				/* end of the message */
 #define DESC_ROOM(n) ((uint32_t)(n) << 12)

@@ -21,9 +21,12 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
+| Power saving | the processor rests when there is nothing to do; with a connection the radio sleeps between the beacons, 84 to 92 % of the time when idle |
+| Access point gone | noticed after 2 s without a beacon |
+| Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS, wake on WLAN; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
 
@@ -70,6 +73,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/station.c` | networks, keys, the queue, bundles, choice of the rate |
 | `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
 | `fw/tables.c` | settings of the radio, from the closed firmware of your device |
+| `fw/power.c`, `rest.c` | sleeping between beacons, noticing that the access point is gone; interrupts and timer |
 | `fw/offset.c` | constant voltage of the receiver |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
 | `fw/scan.c` | searching |

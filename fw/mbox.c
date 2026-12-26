@@ -16,7 +16,6 @@ struct { uint32_t n, w[4][4]; } mbox_wrong;
 static uint32_t count(uint32_t box) { return box == FRAMES ? RX : box ? 1 : OTHER; }
 void mbox_init(void)
 {
-	put(MBOX_INT_ENABLE, 0);
 	for (uint32_t b = 0; b < BOXES; b++) {
 		uint32_t n = count(b);
 		for (uint32_t i = 0; i < n; i++) {
@@ -84,10 +83,17 @@ void mbox_run(void)
 /* buffers that are free; idle: the host has fetched everything */
 uint32_t mbox_free(void) { mbox_run(); return (tx_tail + TX - tx_head) % (TX + 1); }
 uint32_t mbox_idle(void) { mbox_run(); return tx_tail == tx_head; }
+/* nothing from the host */
+uint32_t mbox_quiet(void)
+{
+	barrier();
+	for (uint32_t b = 0; b < BOXES; b++) if (!(rx[b][rx_at[b]].ctl & DESC_OWN)) return 0;
+	return 1;
+}
 /* a buffer for a message; waits for the host if all are full */
 uint8_t *mbox_room(void)
 {
-	while ((tx_head + 1) % (TX + 1) == tx_tail) { mbox_run(); mbox_full++; }
+	while ((tx_head + 1) % (TX + 1) == tx_tail) { mbox_run(); rest_watch(); mbox_full++; }
 	return tx[tx_head].buf;
 }
 void mbox_send(uint32_t len)

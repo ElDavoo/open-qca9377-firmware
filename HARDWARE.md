@@ -57,6 +57,7 @@ Four mailboxes with a ring of descriptors in each direction. A descriptor is `{ 
 and up, length below. After giving back descriptors, a write to the control register of the ring makes the hardware look again.
 
 - Control messages (WMI, set-up) come in **mailbox 0, data frames in mailbox 1**. Everything to the host goes through mailbox 0.
+- **A descriptor must not lie across a multiple of 4 KB.** It has 12 bytes; if one does, the mailbox stops there for good, and it depends on the size of some other variable whether that happens. Align them to 16.
 - The host pads to blocks of 256 bytes.
 - **A credit is a buffer.** The host writes as many messages as it has credits, several in one go. If there are fewer buffers, messages vanish. The driver sometimes says
   `tx overflow interrupt error`, often nothing.
@@ -313,6 +314,39 @@ that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
 - Time and load of a channel: counters with 88 MHz at `0x180f8` (all), `0x180f4` (busy), `0x180f0` (receiving), `0x180ec` (sending). The driver wants them as WMI event `0x4002` at the beginning and the end of each channel; `iw survey dump` shows them.
 - A list of channels comes with command `0x3003`: MHz, flags (bit 7 only listen, 10 radar), power. Requests are only sent where neither is set.
 - With a connection: an empty frame with the bit for sleeping, 3 ms for what is still on its way, then the other channel, then the same frame without the bit. 159 of 160 pings survive a search on 37 channels.
+
+## Resting and sleeping
+
+**Interrupts.** The ROM has the usual Xtensa dispatcher. `0x91482c` (number, handler, argument) sets a handler; if it returns 2, all bits of `0x914988` (number, bits) are taken out of `INTENABLE`, so a handler that only returns 2 is enough to
+wake `waiti 0`. Numbers:
+
+| | |
+|---|---|
+| 2-5 | MAC. 3: a frame has come. Which events count: `0x100a4` (0-9: a queue has sent, 10-13: a ring has a frame), pending in `0x10084`, cleared by writing 1; `0x10024` = 1 lets them through. A reset of the radio clears the mask |
+| 7 | mailbox: `0x805c` which (24-27 received, 28-31 sent), `0x8058` pending |
+| 8 | timers, pending in `0x844` (bit 5: the one below) |
+| 26, 29 | sleeping and waking of the whole chip in the closed firmware; not used by ours |
+| 30, 31 | watchdog |
+
+**Timer** with 32768 Hz that goes on while everything else sleeps: `0x84c` time, `0x848` when, `0x850` = 4 on, `0x854` bit 0 has come (0 clears it, writing 1 makes it come now). The registers take over what is written with its slow clock: write
+the time, wait for two ticks, then clear and switch it on. Otherwise it still compares with the old time and comes at once. What is written right before the radio goes to sleep gets lost.
+
+**The radio** (MAC, baseband, analogue part): `0x941090` (3) sends it to sleep, (1) wakes it, which takes 0.12 ms. It keeps all registers, keys and rings. `0x102c` bit 2: asleep. The microsecond clock `0x1054` stands still meanwhile and is right
+again afterwards. Registers of the MAC must not be touched before it is awake.
+
+**What it saves**, measured at the battery of the tablet with the screen off (4.1 V): the processor resting instead of looking all the time some 25 mA, the radio sleeping between the beacons some 50 to 100 mA; `t/current.sh` measures it.
+
+**Watchdog**: `0x838` time in ticks of 1/32768 s, `0x840` = 1 starts it again, `0x830` = 6: interrupt 30, on level 4 (`EPC4` has the place). An old one is still pending when the firmware starts: clear it first (`INTCLEAR`).
+
+**Giving up.** After an exception the ROM fills in a record of 60 words (0: version, 1: line or kind, 2: address, 3: address it could not use, 4...: registers), puts its address into `0x400804` and writes 1 to `0x8060`. That reaches the host as an
+interrupt of the processor; ath10k writes the record to the log, resets the chip and loads the firmware again. The function at `[0x400124]` does the same for one's own reasons. Connected again after 7 s. Linux 7.3 can panic while doing this
+(`ath10k_wmi_tx_beacons_iter()` uses `arvif->ar`, which is empty while the interface is set up again); that has nothing to do with the firmware.
+
+**With an access point** (`fw/power.c`): after the time that the host gives (WMI `0x9002`, parameter 3, ms; `0x9001`: on or off) an empty frame with the sleep bit, then only every beacon that announces frames for everybody (DTIM). The
+timestamp in the beacon tells when the next one is due. We wake up 1 to 3 ms before it; how early is adjusted by when it really comes.
+
+**Loss of the access point.** The driver has `CONNECTION_MONITOR` set and does not look itself: without a word from the firmware it stays "connected" for ever. The word is WMI event `0xb001` (tag 48: vdev, reason 2). It does not need every beacon
+either: we pass on those that have changed and every tenth.
 
 ## Not understood yet
 

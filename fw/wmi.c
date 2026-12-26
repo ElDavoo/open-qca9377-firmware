@@ -2,11 +2,12 @@
 /* WMI, commands of the host and our events: u32 number, then tagged parts: u16 length, u16 tag, contents */
 #include "fw.h"
 #include "station.h"
+enum { EV_ROAM = 0xb001, NO_BEACONS = 2, INACTIVE = 3 };
 enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
-	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001 };
+	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
 enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_ARRAY_FIXED = 19, TAG_CHANNEL_INFO = 38, TAG_CHANNEL = 80, TAG_SERVICES_TOO = 559, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36,
-	TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
+	TAG_ROAM = 48, TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
 enum { VERSION = 0x01000000, ABI = 312 };
 static uint8_t *out, *start;
@@ -74,6 +75,13 @@ void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32
 	finish();
 }
 /* the busy time of a channel, in cycles of a clock with 88 MHz; the driver takes the difference between begin and end */
+void wmi_lost(uint32_t vdev)
+{
+	begin(EV_ROAM);
+	part(TAG_ROAM, 12);
+	u32(vdev); u32(NO_BEACONS); u32(0);
+	finish();
+}
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles)
 {
 	begin(EV_CHANNEL_INFO);
@@ -155,6 +163,9 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_VDEV_UP: vdev_up(get32(c), get32(c + 4), c + 8); break;
 	case CMD_VDEV_DOWN: vdev_down(get32(c)); break;
 	case CMD_KEY: install_key(c, end); break;
+	case CMD_HANG: if (get32(c) == STAND_STILL) for (;;) ; rest_crash(get32(c)); break;		/* to test what the host does then */
+	case CMD_POWER_MODE: power_mode(get32(c + 4)); break;
+	case CMD_POWER_PARAM: if (get32(c + 4) == INACTIVE) power_inactive(get32(c + 8)); break;
 	case CMD_PEER_CREATE: peer_create(get32(c), c + 4); break;
 	case CMD_PEER_DELETE: peer_delete(get32(c), c + 4); break;
 	case CMD_PEER_PARAM: if (get32(c + 12) == PEER_WIDTH) peer_width(c + 4, get32(c + 16)); break;

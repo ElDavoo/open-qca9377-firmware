@@ -115,6 +115,7 @@ void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid)
 	overhearing(id, 1);
 	vdevs[id].up = 1; vdevs[id].number = number; copy(vdevs[id].bssid, bssid, 6);
 	radio_address(vdevs[id].mac, bssid, number);
+	power_connected();
 }
 void vdev_down(uint32_t id) { if (id < VDEVS) { vdevs[id].up = 0; overhearing(id, 0); } }
 const uint8_t *station_mac(uint32_t vdev) { return vdevs[vdev < VDEVS ? vdev : 0].mac; }
@@ -130,7 +131,14 @@ static uint32_t asleep(uint32_t on)
 	f[0] = NOTHING; f[1] = TO_AP | (on ? SLEEPS : 0);
 	copy(f + 4, v->bssid, 6); copy(f + 10, v->mac, 6); copy(f + 16, v->bssid, 6); number(f, p->next++);
 	for (uint32_t i = 0; i < 3 && !ok; i++) transmit(f, sizeof f, v->mhz < 3000 ? RATE_1M : RATE_6M, &ok);
-	return 1;
+	return 1 + ok;
+}
+uint32_t station_tell(uint32_t sleeping) { return asleep(sleeping) == 2; }
+uint32_t station_link(void)
+{
+	uint32_t at = NO_LINK;
+	for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz) { if (at != NO_LINK || vdevs[i].type != TYPE_STATION || !vdevs[i].up) return NO_LINK; at = i; }
+	return at;
 }
 void station_leave(void)
 {
@@ -389,6 +397,7 @@ static void begin(struct waiting *w, struct peer *p)
 	} else { plan.rate[0] = RATE_6M; plan.rate[1] = station_home() < 3000 ? RATE_1M : RATE_6M; plan.tries[0] = 4;	/* 802.11b only exists on 2.4 GHz */ plan.tries[1] = 3; }
 	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = 0; }
 	flying = plan.tries[0]; flight_n = 0;
+	power_active();
 	for (uint32_t i = 0; i < count; i++) {
 		struct waiting *x = behind(i);
 		if (x->done) continue;
@@ -475,6 +484,7 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 	uint64_t pn = 0;
 	uint32_t head = 24, tid = NO_QOS, many = f[4] & 1, number = get16(f + 22);
 	struct peer *p = peer_of(f + 10);
+	uint32_t f_flags = f[1];
 	if (f[0] & WITHOUT_DATA) return;
 	if (!p) { station_counts.no_peer++; return; }
 	if ((f[1] & 3) == 3) head += 6;
@@ -505,6 +515,7 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 		f += CCMP_HEADER;
 	} else if (p->pair.on && !(len >= head + 8 && f[head + 6] == 0x88 && f[head + 7] == 0x8e)) return;	/* unencrypted only for logging in */
 	station_counts.to_host++;
+	power_frame(many, f_flags);
 	uint32_t from = get(CLOCK);
 	htt_deliver(p - peers + 1, f, len, strength, tid, pn);
 	station_times.deliver += get(CLOCK) - from; station_times.delivered++;
@@ -530,13 +541,14 @@ static void take(struct vdev *v)
 			len -= CHECKSUM;
 			if (f[1] & PROTECTED && f[0] != 0xb0 && (f[4] & 1 || !p || !p->pair.on || len < 40 || !decrypt(r, &p->pair, f, 24, len - 40))) station_counts.undecryptable++;
 			else if (bundles_action(p, f, len)) ;
-			else if (f[0] != BEACON || !v->up || same(f + 16, v->bssid)) { station_counts.management++; wmi_management(f, len, radio_number(v->mhz), strength); }
+			else if (f[0] != BEACON || !v->up || (same(f + 16, v->bssid) && power_beacon(f, len, v->number))) { station_counts.management++; wmi_management(f, len, radio_number(v->mhz), strength); }
 		} else if (kind == DATA) data_frame(r, f, len - CHECKSUM, strength);
 	}
 next:
 	if (stale) stale--;
 	receive_done();
 }
+uint32_t station_quiet(void) { return !count && !receive_waiting(); }
 void station_run(void)
 {
 	if (!station_times.cycles) { uint32_t c = cycles(), from = get(CLOCK); while (get(CLOCK) - from < 1000) ; station_times.cycles = cycles() - c; }
