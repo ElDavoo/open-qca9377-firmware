@@ -34,7 +34,7 @@ enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
  */
 enum { BEST_EFFORT, BACKGROUND, VIDEO, VOICE, CLASSES };
 static const uint8_t class_of[8] = { BEST_EFFORT, BACKGROUND, BACKGROUND, BEST_EFFORT, VIDEO, VIDEO, VOICE, VOICE }, tid_of[CLASSES] = { 0, 1, 5, 6 }, rank[CLASSES] = { VOICE, VIDEO, BEST_EFFORT, BACKGROUND };
-struct flow { uint8_t bundles, token; uint16_t next, window, gap; uint32_t skip, gap_at, asked, sent; };
+struct flow { uint8_t bundles, token; uint16_t next, window, gap, numbered; uint32_t skip, gap_at, asked, sent; uint64_t base; };
 static struct peer { uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
@@ -414,6 +414,17 @@ static uint32_t bundles_action(struct peer *p, const uint8_t *f, uint32_t len)
 	if (b[1] == 2 && !(b[3] & 8)) { struct flow *l = &p->flow[class_of[b[3] >> 4 & 7]]; if (l->bundles == BUNDLES_YES) l->bundles = BUNDLES_NO; return 1; }
 	return 0;
 }
+/*
+ * In a bundle the hardware counts the packet number for the encryption up with the sequence number. So both have to go together for each class: with one number for all classes, a frame of
+ * another class in between moved them apart, and when a frame was repeated the access point took the next ones for a replay and threw them away. Each class takes blocks of 4096 packet
+ * numbers, one for each turn of the sequence number; no number is ever used twice with a key.
+ */
+static uint64_t packet_number(struct peer *p, struct flow *l, uint32_t sequence)
+{
+	if (!l->base || sequence < l->numbered) { l->base = (p->pair.sent | 0xfff) + 1; p->pair.sent = l->base + 0xfff; }
+	l->numbered = sequence;
+	return l->base + sequence;
+}
 uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t tid, uint32_t plain, uint32_t check, uint32_t id, uint32_t box)
 {
 	static uint16_t others;				/* sequence numbers of frames to stations we do not know */
@@ -431,7 +442,7 @@ uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t tid,
 		number(frame, l->next++);
 		frame[1] |= PROTECTED;
 		w = enqueue(vdev, p, frame, len, id, box);
-		w->secret = 1; w->packet = ++p->pair.sent;
+		w->secret = 1; w->packet = packet_number(p, l, frame[22] >> 4 | frame[23] << 4);
 	} else {
 		number(frame, p ? p->next++ : others++);
 		if (secret) {
@@ -664,7 +675,7 @@ static void begin(struct waiting *w, struct peer *p)
 			if (x->peer != w->peer || x->group || x->class != w->class) continue;		/* for others */
 			if (!x->secret) break;
 			bytes += bundle_bytes(x->len);
-			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window) break;
+			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window || (uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) < start) break;		/* the last one: a new block of packet numbers */
 		} else bytes += bundle_bytes(x->len);
 		if (x->rounds++) x->frame[1] |= AGAIN;
 		frames[flight_n].data = x->frame; frames[flight_n].len = x->len;
@@ -790,7 +801,8 @@ static void quiet(uint32_t all)
 
 static void renumber(struct peer *p)
 {
-	for (uint32_t i = 0; i < count; i++) if (behind(i)->secret && peer_for(behind(i)) == p) behind(i)->packet = ++p->pair.sent;
+	for (uint32_t i = 0; i < CLASSES; i++) p->flow[i].base = 0;
+	for (uint32_t i = 0; i < count; i++) { struct waiting *w = behind(i); if (w->secret && peer_for(w) == p) w->packet = packet_number(p, &p->flow[w->class], w->frame[22] >> 4 | w->frame[23] << 4); }
 }
 
 /*
@@ -816,12 +828,9 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 	if (f[0] & WITHOUT_DATA) return;
 	if (!p) { station_counts.no_peer++; return; }
 	if ((f[1] & 3) == 3) head += 6;
+	if (len < head + 2) return;
 	if (f[0] & QOS) { tid = f[head] & 0xf; head += 2; }
-	if (!many) {
-		if (f[1] & AGAIN && p->last[tid] == number) { station_counts.repeated++; return; }
-		p->last[tid] = number;
-	}
-	if (len < head) return;
+	if (!many && f[1] & AGAIN && p->last[tid] == number) { station_counts.repeated++; return; }
 	uint32_t sig = r->radio_start[5], ht = r->radio_start[6];
 	if (!(r->attention & 1)) station_heard[26]++;				/* not the first of a bundle: nothing is said about the rate */
 	else if (sig >> 24 == 8) { uint32_t at = ht & 0x80 ? 32 : 16; station_heard[at + (ht & 7)]++; if (r->radio_start[7] & 8) station_heard[at + 8]++; if (r->radio_start[7] & 0x80) station_heard[25]++; }
@@ -842,6 +851,7 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 		for (uint32_t i = head; i--;) f[i + CCMP_HEADER] = f[i];			/* the host wants the frame without the header of the encryption */
 		f += CCMP_HEADER;
 	} else if (p->pair.on && !(len >= head + 8 && f[head + 6] == 0x88 && f[head + 7] == 0x8e)) return;	/* unencrypted only for logging in */
+	if (!many) p->last[tid] = number;					/* only now: a forged frame must not make us throw a genuine one away */
 	if (vdevs[p->vdev].type == TYPE_STATION && f_flags & 2) power_frame(many, f_flags);	/* 2: from the access point */
 	if (wake_asleep() && !wake_data(p->vdev, f, head, len)) return;
 	station_counts.to_host++;
@@ -872,10 +882,11 @@ static void take(void)
 		for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].type == TYPE_MONITOR) { id = 1; hears |= vdevs[i].hears; }
 		if (id) { if (hears && len >= 10 + CHECKSUM) overheard(r, len - CHECKSUM, strength); else station_overheard.skipped++; goto next; }
 		if (kind == CONTROL && r->head[0] == GIVE_ME && len >= 16 + CHECKSUM && ap_on() && vdev_of(r->head + 4)) { give(peer_of(r->head + 10)); goto next; }
+		if (len < 24 + CHECKSUM) goto next;
+		if (len > sizeof r->data) { station_counts.too_long++; goto next; }
 		to = vdev_of(f + 4);
 		if (f[0] == BEACON && v && same(f + 16, v->bssid)) { station_beacons.n++; station_beacons.strength += strength; for (uint32_t i = 0; i < 5; i++) station_beacons.parts[i] += r->radio_start[i] & 0xff; }
-		if (len < 24 + CHECKSUM || kind == 4) ;
-		else if (len > sizeof r->data) station_counts.too_long++;
+		if (kind == CONTROL) ;
 		else if (!(f[4] & 1) && !to) ;
 		else if (kind == MANAGEMENT) {
 			static uint32_t others;

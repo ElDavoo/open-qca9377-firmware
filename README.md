@@ -17,6 +17,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
 | 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
 | TCP on 5 GHz, 80 MHz, in turns, the computer on 2.4 GHz | to the tablet 101 to 104 Mbit/s, from it 98 (closed firmware: 104 to 110, 98 to 101). More does not fit through the tablet's SDIO bus: UDP 119 (117) |
+| the same on 26 December, from the tablet, three turns each | 98.7, 102.3 and 103.9 Mbit/s (closed firmware: 99.3, 100.1 and 105.2) |
 | the computer on the same channel, so that everything is on the air twice | to the tablet 74 to 77 Mbit/s (closed firmware: 43 to 48), from it 86 to 99 (99 to 103) |
 | far from the router (weak signal) | from the tablet 81 to 84 Mbit/s (74), to it 46 to 53 (30) |
 | TCP on 2.4 GHz, far from the router, three rounds in turns; it varies a lot | to the tablet 34 to 100 Mbit/s, on average 61 (closed firmware: 3 to 90, 36), from it 27 to 38, 31 (1 to 29, 17) |
@@ -28,7 +29,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | **Wi-Fi Direct** (P2P) | found by others and finds them, agrees with a phone on a group (WPS); as its host 40 and 38 Mbit/s on 2.4 GHz with a phone, while connected to the router on the same channel. Without power saving for the group (NoA) |
 | **Direct links** (TDLS) | two devices of the same network talk without the detour through the access point: with a phone 97 to 101 Mbit/s to the tablet instead of 53 to 76, and as fast as before (45 to 56) in the other direction. Ended when the partner does not answer any more |
 | Staying connected | one hour in a WPA2 network on 5 GHz: 361 of 361 checks connected, 1802 of 1805 pings (version of 26 December, before the next line) |
-| **Traffic classes** (WMM: voice, video, normal, background) | works, each with its own bundles. Pings while the tablet sends at full speed: voice 8 ms, video 9, normal 12, background 17, at most 35; before 22 to 26 ms for all, at most 172. **Open point:** with pings of all four classes at once TCP reached 60 to 67 Mbit/s instead of 85 (three measurements in all); without them it is as fast as before |
+| **Traffic classes** (WMM: voice, video, normal, background) | works, each with its own bundles. Pings of all four classes while the tablet sends with TCP at full speed: voice 14 ms, video 15, normal 15, background 21, at most 32 (closed firmware: 15, 15, 18, 21, at most 34). TCP meanwhile 87 to 98 Mbit/s (97 to 105) |
 | Roaming | between the two bands of a router, 8 of 8 times, up to 0.4 s without connection; Android decides when |
 | **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
@@ -47,6 +48,16 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 
 QCA9377 over **SDIO**: Samsung Galaxy Tab A 10.1 2016 (SM-T580, SM-T585), boards with Silex SX-SDMAC, some i.MX and Rockchip boards. Tested only on the SM-T585. The QCA9377 on **PCIe** and USB cards (laptops: DW1810, DW1820, Killer) is
 the same chip with another way to the host, which would have to be written. QCA6174, QCA9880 and other `ath10k` chips have a similar MAC: [`HARDWARE.md`](HARDWARE.md) may help there, the firmware will not run.
+
+## Security
+
+Anybody nearby can send frames to a Wi-Fi chip. `test/fuzz.sh` runs the firmware's own code on a PC, with functions instead of the hardware and with address checks: random frames in every state of a connection (station and access point, with and without keys, awake and asleep) and messages of the host. 26 December 2026: 3.8 million inputs without a find, after these corrections:
+
+- too short frames and beacons were compared before their length was checked; what was read then was left over from the frame before
+- the number that recognizes repeated frames was noted before the encryption was checked: a forged frame could make the firmware throw a genuine one away
+- commands of the host that are shorter than they should be are refused
+
+The firmware never writes keys into the log of the host. Not covered: the code that talks to the hardware (`receive.c`, `transmit.c`, `radio.c`), and the ROM of the chip.
 
 ## Build and use
 
@@ -136,6 +147,7 @@ They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the
 | `scripts/tweak.py` | sends with a certain rate and changed descriptors, see "Not understood yet" in `HARDWARE.md` |
 | `scripts/image.py`, `dis.py`, `tables.py` | firmware containers, an Xtensa disassembler, the vendor's register tables |
 | `test/run.sh` | tests on the PC: encryption against OpenSSL, checksums |
+| `test/fuzz.sh` | random frames and messages against the firmware's code on the PC, see [Security](#security) |
 
 ## The laws of radio
 

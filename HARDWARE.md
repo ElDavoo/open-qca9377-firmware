@@ -346,6 +346,7 @@ each `RX_IND`. Linux also answers when the access point wants to begin with bund
 **Sending** is the business of the firmware: ask (`ADDBA`), wait for the answer, then send up to 64 numbers from the oldest one that is missing. In a bundle each frame has 4 bytes in front of it and is filled up to a multiple of 4,
 except for the last. The hardware does that; for the length in the descriptor you have to calculate it. All frames have consecutive packet numbers in the way of their sequence numbers, so a frame keeps its own when it is sent
 again. The original sends 20 frames in 3.5 ms.
+So packet number and sequence number have to go together **for each traffic class**. We first counted packet numbers for all classes together: a frame of another class in between moved them apart, and when a frame of a bundle was repeated, the access point got the next ones with lower packet numbers than that one, took them for a replay and threw them away. TCP fell from 95 to 60-70 Mbit/s as soon as something was sent with another priority. Now each class takes blocks of 4096 packet numbers, one for each turn of the sequence number, and a bundle ends where a block ends.
 
 **A frame that is given up** leaves a gap, and the other side keeps everything behind it for a while in case it still comes (a router here: 0.3 s). A block acknowledgement request (control frame `0x84`) with the oldest number that
 is still to come ends that. Before that a frame is tried 20 times, from the third time on more and more slowly.

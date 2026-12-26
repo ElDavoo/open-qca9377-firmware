@@ -190,7 +190,7 @@ uint32_t wake_management(uint32_t vdev, const uint8_t *f, uint32_t len)
 	case DEAUTH: wake_host(WAKE_DEAUTH, BECAUSE_DEAUTH); return 1;
 	case DISASSOC: wake_host(WAKE_DISASSOC, BECAUSE_DISASSOC); return 1;
 	case ACTION: {
-		uint32_t what = f[f[1] & 0x40 && len > 32 ? 32 : 24];
+		uint32_t at = f[1] & 0x40 && len > 32 ? 32 : 24, what = at < len ? f[at] : 0;
 		if (f[4] & 1 || (what != BUNDLES && what != STILL_THERE)) return 0;
 		wake_host(WAKE_PATTERN, BECAUSE_PATTERN);
 		return 1;

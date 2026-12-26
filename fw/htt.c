@@ -71,7 +71,8 @@ void htt_run(void)
 {
 	uint32_t has = htt_counts.given - htt_counts.came, n = has < AT_ONCE ? AT_ONCE - has : 0;
 	if (n > back) n = back;
-	if (!n || !mbox_free() || (n < AT_ONCE / 3 && !mbox_idle())) return;
+	/* each message costs the host an interrupt and slow registers: few large ones, but never let it run dry */
+	if (!n || !mbox_free() || (n < AT_ONCE / 2 && has > AT_ONCE / 4) || (n < AT_ONCE / 3 && !mbox_idle())) return;
 	back -= n;
 	credits(n);
 }

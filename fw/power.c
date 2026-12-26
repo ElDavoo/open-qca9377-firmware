@@ -34,8 +34,10 @@ void power_frame(uint32_t group, uint32_t flags)
 /* a beacon of our access point, without the checksum. Result: whether the host should get it: if something has changed, and every tenth */
 uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 {
-	uint32_t t = now(), wait = 1, period = 1, mine = 0, group = 0, sum = f[34] | f[35] << 8, dtim = 1;
+	uint32_t t = now(), wait = 1, period = 1, mine = 0, group = 0, sum, dtim = 1;
 	uint64_t time;
+	if (len < 36) return 0;					/* not even complete: not from a sane access point */
+	sum = f[34] | f[35] << 8;
 	__builtin_memcpy(&time, f + 24, 8);
 	saving.interval = (f[32] | f[33] << 8) * UNIT;
 	if (!saving.interval) return 1;

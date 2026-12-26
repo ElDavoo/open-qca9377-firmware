@@ -200,16 +200,36 @@ static void install_key(uint8_t *c, uint8_t *end)
 {
 	uint8_t *key = c + get16(c - 4) + 4;
 	uint32_t failed = 1;
-	if (key + get32(c + 80) <= end) failed = peer_key(get32(c), c + 4, get32(c + 12), get32(c + 16) & 1, get32(c + 20), key, get32(c + 80), get32(c + 24) | (uint64_t)get32(c + 28) << 32);
+	if (key <= end && get32(c + 80) <= (uint32_t)(end - key)) failed = peer_key(get32(c), c + 4, get32(c + 12), get32(c + 16) & 1, get32(c + 20), key, get32(c + 80), get32(c + 24) | (uint64_t)get32(c + 28) << 32);
 	begin(EV_KEY);
 	part(TAG_KEY, 24);
 	u32(get32(c)); u32(get32(c + 4)); u32(get32(c + 8)); u32(get32(c + 12)); u32(get32(c + 16)); u32(failed);
 	finish();
 }
+/* so many bytes of the first part are read below; a shorter message is not for us */
+static uint32_t needs(uint32_t cmd)
+{
+	switch (cmd) {
+	case CMD_START_SCAN: return 100;
+	case CMD_VDEV_CREATE: case CMD_PEER_PARAM: return 20;
+	case CMD_SEEK: return 72;
+	case CMD_VDEV_START: case CMD_VDEV_RESTART: return 56;
+	case CMD_VDEV_UP: return 16;
+	case CMD_ACCESS: return 116;
+	case CMD_KEY: return 84;
+	case CMD_VDEV_PARAM: case CMD_BEACON: case CMD_POWER_PARAM: case CMD_PEER_CREATE: case CMD_PEER_DELETE: case CMD_WAKE_PATTERN: case CMD_WAKE_EVENTS: return 12;
+	case CMD_PEER_ASSOC: return 24;
+	case CMD_ANSWER: case CMD_POWER_MODE: case CMD_ADDRESSES: return 8;
+	case CMD_KEYS: return 48;
+	case CMD_VDEV_DELETE: case CMD_VDEV_STOP: case CMD_VDEV_DOWN: case CMD_ECHO: case CMD_HANG: return 4;
+	}
+	return 0;
+}
 void wmi_receive(uint8_t *m, uint32_t len)
 {
 	uint32_t cmd = get32(m) & 0xffffff;
 	uint8_t *c = m + 8, *end = m + len;			/* contents of the first part */
+	if (len < 8 || len - 8 < needs(cmd)) { note('w' << 8 | '!', cmd, len); return; }
 	note('w' << 8 | 'm', cmd, len);
 	switch (cmd) {
 	case CMD_INIT: ready(); break;
