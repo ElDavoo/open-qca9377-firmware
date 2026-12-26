@@ -14,6 +14,5 @@ enum { CHANNEL_REGISTERS = 9, CHANNEL_COLUMNS = 26 };	/* 5 GHz: a register, then
 extern const uint32_t channel_values[CHANNEL_REGISTERS][CHANNEL_COLUMNS], channel_gain[2][CHANNEL_COLUMNS];	/* gain: for transmitter type 0, 1 */
 struct channel;
 void tables_load(const struct channel *c, uint32_t how);	/* in place of the ROM's 0x93c86c */
-void tables_gain(void);
 extern uint32_t tables_rom;				/* a bit for each place where the ROM's old table is used instead */
 #endif

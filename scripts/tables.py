@@ -43,6 +43,9 @@ def find(segments):
         for a, typ in zip(f, (1, 0)): out.append((place, kind, typ, t.words(a, rows * WORDS[kind])))
     gain = [a for a in t.find(2, *range(0x1a000, 0x1a200, 4))][:2]
     for a, typ in zip(gain, (1, 0)): out.append((6, 0, typ, t.words(a, 256)))
+    more = [a for a in t.find(2, *range(0x1b000, 0x1b200, 4))][:2]
+    if len(more) != 2: sys.exit('the second gain table of the receiver is missing in this file')
+    for a, typ in zip(more, (1, 0)): out.append((7, 0, typ, t.words(a, 256)))
     two(8, 0, 11, 2, 0x1a2dc, 0x1a2e0, 0x1a2e4, 0x1a2e8, 0x1a670)
     for a, typ in zip(send, (1, 0)): out.append((9, 0, typ, t.words(a, 194)))
     two(10, 2, 2, 3, 0x19e44, 0x19e48); two(11, 2, 2, 3, 0x1a410, 0x1a420)

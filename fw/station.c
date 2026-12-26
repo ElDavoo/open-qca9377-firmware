@@ -13,15 +13,16 @@
 #include "station.h"
 enum { VDEVS = 4, PEERS = 8, GROUP_KEYS = 4, NO_QOS = 16 };
 enum { FILTER = 0x18021f, CLOCK = 0x1054, LENGTH = 0x3fff, CHECKSUM = 4, BAD = 1u << 30, DONE = 1u << 31 };	/* frames for us and all, control, beacons */
-enum { EVERYTHING = 0x189cbf, TYPE_MONITOR = 4, OVERHEARD = PEERS + 1, OVERHEARD_CCMP, CONTROL = 4 };	/* the filter too: whoever it is for, requests to search, block acknowledgements */
+enum { EVERYTHING = 0x189cbf, TYPE_STATION = 2, TYPE_MONITOR = 4, OVERHEARD = PEERS + 1, OVERHEARD_CCMP, CONTROL = 4 };	/* the filter too: whoever it is for, requests to search, block acknowledgements */
 enum { CIPHER_NONE = 0, CIPHER_CCMP = 4 };
-enum { KIND = 0x0c, MANAGEMENT = 0, DATA = 8, WITHOUT_DATA = 0x40, QOS = 0x80, BEACON = 0x80 };		/* first byte of a frame */
-enum { TO_AP = 1, FROM_AP = 2, AGAIN = 8, PROTECTED = 0x40 };							/* second byte */
+enum { KIND = 0x0c, MANAGEMENT = 0, DATA = 8, WITHOUT_DATA = 0x40, QOS = 0x80, BEACON = 0x80, NOTHING = 0x48 };		/* first byte of a frame */
+enum { TO_AP = 1, FROM_AP = 2, AGAIN = 8, SLEEPS = 0x10, PROTECTED = 0x40 };							/* second byte */
 struct key { uint32_t on; uint64_t sent, got[NO_QOS + 1]; struct aes aes; struct tx_record record; };		/* record: for the hardware */
 uint32_t station_heard[48];			/* data frames for us by rate: 0-15 11b/g (the 4 bits of the header), 16-23 HT, 32-39 HT with 40 MHz; 24 and 40: of these in bundles, 25: short guard interval */
+struct { uint32_t bad, strength; } station_bad;				/* frames with a wrong checksum; strength of all good ones */
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
-static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; } vdevs[VDEVS];
+static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain; } vdevs[VDEVS];
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window; uint32_t sent, flags, asked; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
@@ -34,6 +35,8 @@ static uint32_t same(const uint8_t *a, const uint8_t *b) { for (uint32_t i = 0; 
 static void copy(uint8_t *to, const uint8_t *from, uint32_t n) { while (n--) *to++ = *from++; }
 static struct peer *peer_of(const uint8_t *mac) { for (uint32_t i = 0; i < PEERS; i++) if (peers[i].on && same(peers[i].mac, mac)) return &peers[i]; return 0; }
 static void quiet(uint32_t all);
+static void number(uint8_t *f, uint32_t n);
+static void take(struct vdev *v);
 static void renumber(struct peer *p);
 static uint32_t stale;				/* so many frames in the ring are from before the last change of a key */
 #ifdef EXPERIMENT
@@ -65,7 +68,7 @@ uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, u
 	quiet(0);
 	radio_allowed(dbm, gain);
 	if (!radio_tune_wide(mhz, middle, mode)) return 1;
-	vdevs[id].mhz = mhz; vdevs[id].middle = middle; vdevs[id].mode = mode;
+	vdevs[id].mhz = mhz; vdevs[id].middle = middle; vdevs[id].mode = mode; vdevs[id].dbm = dbm; vdevs[id].gain = gain;
 	listen(&vdevs[id]);
 	return 0;
 }
@@ -114,8 +117,34 @@ void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid)
 	radio_address(vdevs[id].mac, bssid, number);
 }
 void vdev_down(uint32_t id) { if (id < VDEVS) { vdevs[id].up = 0; overhearing(id, 0); } }
-void station_leave(void) { quiet(0); receive_stop(); }
-void station_return(void) { struct vdev *v = home(); if (v && radio_tune_wide(v->mhz, v->middle, v->mode)) listen(v); }
+const uint8_t *station_mac(uint32_t vdev) { return vdevs[vdev < VDEVS ? vdev : 0].mac; }
+uint32_t station_traffic(void) { return station_counts.sent + station_counts.to_host; }
+/* an empty frame with the bit "I sleep now": the access point keeps what it has for us until one without it comes */
+static uint32_t asleep(uint32_t on)
+{
+	static uint8_t f[24] __attribute__((aligned(4)));
+	struct vdev *v = home();
+	struct peer *p = v && v->type == TYPE_STATION && v->up ? peer_of(v->bssid) : 0;
+	uint32_t ok = 0;
+	if (!p) return 0;
+	f[0] = NOTHING; f[1] = TO_AP | (on ? SLEEPS : 0);
+	copy(f + 4, v->bssid, 6); copy(f + 10, v->mac, 6); copy(f + 16, v->bssid, 6); number(f, p->next++);
+	for (uint32_t i = 0; i < 3 && !ok; i++) transmit(f, sizeof f, v->mhz < 3000 ? RATE_1M : RATE_6M, &ok);
+	return 1;
+}
+void station_leave(void)
+{
+	quiet(0);
+	if (asleep(1)) for (uint32_t from = get(CLOCK); get(CLOCK) - from < 3000;) take(home());	/* what was already on the way */
+	receive_stop();
+}
+void station_return(void)
+{
+	struct vdev *v = home();
+	if (!v) return;
+	radio_allowed(v->dbm, v->gain);
+	if (radio_tune_wide(v->mhz, v->middle, v->mode)) { listen(v); asleep(0); }
+}
 
 void peer_create(uint32_t vdev, const uint8_t *mac)
 {
@@ -480,16 +509,13 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 	htt_deliver(p - peers + 1, f, len, strength, tid, pn);
 	station_times.deliver += get(CLOCK) - from; station_times.delivered++;
 }
-void station_run(void)
+static void take(struct vdev *v)
 {
-	if (!station_times.cycles) { uint32_t c = cycles(), from = get(CLOCK); while (get(CLOCK) - from < 1000) ; station_times.cycles = cycles() - c; }
 	struct rx *r;
-	struct vdev *v = home();
-	if (!v) { quiet(1); return; }
-	send_run();
 	if (mbox_free() < 6 || !(r = receive_next())) return;		/* the rest of the buffers is for reports: see htt.c */
 	if (receive_waiting() > station_times.backlog) station_times.backlog = receive_waiting();
 	if (r->attention & DONE && r->radio_start[5] >> 24 == 8 && r->attention & 1) station_quality[!!(r->radio_start[6] & 0x80)][!!(r->attention & BAD)]++;
+	if (r->attention & BAD) station_bad.bad++; else station_bad.strength += r->radio_start[4] & 0xff;
 	if (!(r->attention & BAD) && r->attention & DONE) {
 		uint32_t len = r->packet_start[0] & LENGTH, kind = r->head[0] & KIND, strength = r->radio_start[4] & 0xff;
 		uint8_t *f = r->data;
@@ -510,4 +536,12 @@ void station_run(void)
 next:
 	if (stale) stale--;
 	receive_done();
+}
+void station_run(void)
+{
+	if (!station_times.cycles) { uint32_t c = cycles(), from = get(CLOCK); while (get(CLOCK) - from < 1000) ; station_times.cycles = cycles() - c; }
+	struct vdev *v = home();
+	if (!v) { quiet(1); return; }
+	send_run();
+	take(v);
 }

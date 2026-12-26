@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Start and main loop. The ROM calls start() after loading; we never return, so its event system does not run. */
+#include <stddef.h>
 #include "fw.h"
 #include "radio.h"
 #include "station.h"
@@ -17,10 +18,12 @@ static void temperature(void)
 {
 	enum { CLOCK = 0x1054, EVERY = 2000000 };
 	static uint32_t last;
-	if (!station_home() || scan_on() || get(CLOCK) - last < EVERY) return;
+	if (!station_home() || scan_away() || get(CLOCK) - last < EVERY) return;
 	last = get(CLOCK);
 	radio_temperature();
 }
+/* the compiler uses it to copy a struct */
+void *memcpy(void *to, const void *from, size_t n) { uint8_t *t = to; const uint8_t *f = from; while (n--) *t++ = *f++; return to; }
 void rom_memory(uint32_t);
 extern char bss_start[], bss_end[], text_end[];
 __attribute__((section(".text.start"))) void start(void)
@@ -41,7 +44,7 @@ __attribute__((section(".text.start"))) void start(void)
 		mbox_run();
 		htt_run();
 		scan_run();
-		if (!scan_on()) { station_run(); if (station_home()) radio_adapt(); }
+		if (!scan_away()) { station_run(); if (station_home()) radio_adapt(); }
 		temperature();
 		for (uint32_t box = 0; box < 4; box++) {
 			uint32_t len, number;

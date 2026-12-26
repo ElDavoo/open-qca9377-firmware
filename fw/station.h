@@ -20,5 +20,7 @@ enum { STATION_ROOM = 64 };			/* frames waiting to be sent: the host gets as man
 void station_run(void);				/* again and again: received frames */
 void station_leave(void);			/* a scan takes the radio */
 void station_return(void);
+const uint8_t *station_mac(uint32_t vdev);
+uint32_t station_traffic(void);			/* frames in both directions so far */
 uint32_t station_home(void);			/* MHz, 0: none */
 #endif

@@ -115,7 +115,10 @@ static void converter_offsets(void)
 	change(OFFSET_TRACK, TRACK, 0);
 	change(OFFSET_HOLD, HOLD, 0);
 }
-/* for receiving: filters, converter offsets, noise floor */
+static uint32_t high_band;
+/* which of the two gain tables counts, together with bits 24 and 25 of the limits (0x19e44). Bit 31, set by the tables of the ROM, has to go: with it the channel is busy all the time */
+enum { GAIN_TABLES = 0x1a340 };
+/* for receiving: filters, offsets, noise floor */
 uint32_t radio_calibrate(uint32_t what, uint32_t only)
 {
 	(void)what; (void)only; SEEN(0);
@@ -128,6 +131,8 @@ uint32_t radio_calibrate(uint32_t what, uint32_t only)
 	change(0x19e08, 1 << 22, 0); change(0x19e74, 1 << 17, 0);
 	put(ANTENNAS_RX, 1); put(ANTENNAS_CAL, 1);
 	radio_results[0] = filter_calibration();
+	put(GAIN_TABLES, high_band ? 0 : 1 << 29);
+	radio_results[4] = radio_offsets(high_band);
 	radio_results[1] = ROM_TABLE(CONVERTER_PART, 0)(0);	/* 0: only does something at 80 MHz. (1 measures always, but the second time it never ends and leaves the receiver deaf) */
 	converter_offsets();
 	radio_results[2] = noise_floor(-114);
@@ -285,6 +290,7 @@ int radio_init(void)
 uint32_t radio_width = 20;
 static uint32_t channel_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 {
+	high_band = freq > 3000;
 	struct channel c = { .freq = freq, .middle = middle, .mode = mode, .power = allowed_dbm, .gain = allowed_gain, .limit = 2 * allowed_dbm };
 	radio_width = mode == 10 ? 80 : mode == 6 || mode == 7 || mode == 9 ? 40 : 20;
 	return rom_radio_reset(&c, 0, 1, 1);
@@ -354,7 +360,7 @@ uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 	started = 1;
 	if (!channel_wide(freq, middle, mode)) return 0;
 	put(SHARE, freq < 3000 ? SHARE_2G : SHARE_5G); put(SHARE2, SHARE2_ON);
-	if (freq < 3000) { put(BUSY_LEVELS, BUSY_LEVELS_2G); tables_gain(); }
+	if (freq < 3000) put(BUSY_LEVELS, BUSY_LEVELS_2G);
 	put(GAIN_WAY, GAIN_WAY_BOTH);
 	immunity(radio_immunity.level < USUAL ? USUAL : radio_immunity.level);
 	put(BASEBAND, 0); rom_delay(10); put(BASEBAND, 1);

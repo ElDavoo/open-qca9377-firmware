@@ -37,13 +37,18 @@ void wmi_ready(void);
 void wmi_receive(uint8_t *m, uint32_t len);
 
 void wmi_scan_event(uint32_t event, uint32_t reason, uint32_t mhz, uint32_t request, uint32_t id, uint32_t vdev);
+void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles);
 void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t snr);	/* passes a received management frame on */
 
 /* scan.c */
-void scan_start(uint32_t id, uint32_t request, uint32_t vdev, uint32_t dwell, const uint8_t *channels, uint32_t count);
+struct scan_order { uint32_t id, request, vdev, passive, active, rest, most_rest, flags, names, elements, channels; uint8_t mac[6], mask[6]; };	/* times in ms, numbers of parts */
+enum { SCAN_LISTEN_ONLY = 1, SCAN_ASK_ALL = 2, SCAN_OTHER_ADDRESS = 0x1000 };
+void scan_start(const struct scan_order *o, const uint8_t *channels, uint32_t count, const uint8_t *names, const uint8_t *elements);
+void scan_law(uint32_t at, uint32_t mhz, uint32_t flags, uint32_t dbm, uint32_t gain);		/* entry of the list of channels */
 void scan_stop(void);
 void scan_run(void);
 uint32_t scan_on(void);
+uint32_t scan_away(void);			/* not on the channel of the connection now */
 
 /* monitor.c: always at 0x414800 */
 void monitor_run(void);

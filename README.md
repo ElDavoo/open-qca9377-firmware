@@ -11,19 +11,19 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 
 | | |
 |---|---|
-| Scan, connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
+| Search | works, also while connected without losing it; asks where the law allows it, also with a made up address; load and noise of each channel (`iw survey dump`) |
+| Connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
 | 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz (802.11ac, 433 Mbit/s on the air), sending with up to 40 MHz (802.11n, 150 Mbit/s) |
-| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 41, 44 and 93 Mbit/s, up to 99 at other times (closed firmware: 47, 105, 110), from it 70 to 74 (94 to 97) |
-| TCP on 2.4 GHz, far from the router, three rounds in turns | to the tablet 15 to 81 Mbit/s, on average 59 (closed firmware: 34 to 93, 61), from it 6 to 31, 17 (10 to 41, 27) |
+| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 87 to 94 Mbit/s (closed firmware: 50, 50, 114), from it 61 to 70 (98 to 101) |
+| TCP on 2.4 GHz, far from the router, three rounds in turns; it varies a lot | to the tablet 34 to 100 Mbit/s, on average 61 (closed firmware: 3 to 90, 36), from it 27 to 38, 31 (1 to 29, 17) |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; the last 5 steps of the receiver gain (weak
-networks: the closed firmware may hear further); calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), power saving, roaming, Wi-Fi Direct, TDLS, wake on WLAN; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
 
@@ -70,6 +70,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/station.c` | networks, keys, the queue, bundles, choice of the rate |
 | `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
 | `fw/tables.c` | settings of the radio, from the closed firmware of your device |
+| `fw/offset.c` | constant voltage of the receiver |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
 | `fw/scan.c` | searching |
 | `fw/ccmp.c` | encryption in software, for what the hardware does not do |

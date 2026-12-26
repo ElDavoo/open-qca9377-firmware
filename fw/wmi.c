@@ -2,10 +2,10 @@
 /* WMI, commands of the host and our events: u32 number, then tagged parts: u16 length, u16 tag, contents */
 #include "fw.h"
 #include "station.h"
-enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SCAN = 0x3001, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
-enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
+enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
+enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
 	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001 };
-enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36,
+enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_ARRAY_FIXED = 19, TAG_CHANNEL_INFO = 38, TAG_CHANNEL = 80, TAG_SERVICES_TOO = 559, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36,
 	TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
 enum { VERSION = 0x01000000, ABI = 312 };
@@ -21,6 +21,11 @@ static void abi(void) { u32(VERSION); u32(ABI); u32(0x5f414351); u32(0x4c4d); u3
 
 void wmi_ready(void)
 {
+	enum { OTHER_ADDRESS = 155 - 128 };
+	begin(EV_SERVICES_TOO);				/* services from 128 on: searching with another address */
+	part(TAG_SERVICES_TOO, 20);
+	u32(128); u32(1u << OTHER_ADDRESS); zeros(3);
+	finish();
 	begin(EV_SERVICE_READY);
 	part(TAG_SERVICE_READY, 128);
 	u32(0x7b);					/* build */
@@ -68,12 +73,44 @@ void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32
 	for (uint32_t i = 0; i < len; i += 4) u32(get32(frame + i));
 	finish();
 }
-/* number, request, vdev, priority, events, dwell time active, passive, ... ; then the parts with channels, names, addresses, elements */
-static void start_scan(uint8_t *p, uint8_t *end)
+/* the busy time of a channel, in cycles of a clock with 88 MHz; the driver takes the difference between begin and end */
+void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles)
 {
-	uint8_t *c = p + 4, *list = c + get16(p);
-	if (get16(p + 2) != TAG_START_SCAN || list + 4 > end || get16(list + 2) != TAG_ARRAY_U32 || list + 4 + get16(list) > end) return;
-	scan_start(get32(c), get32(c + 4), get32(c + 8), get32(c + 24), list + 4, get16(list) / 4);
+	begin(EV_CHANNEL_INFO);
+	part(TAG_CHANNEL_INFO, 52);
+	u32(0); u32(mhz); u32(end); u32(noise); u32(busy); u32(cycles); zeros(6); u32(88);
+	finish();
+}
+/* the next part behind p (its head): contents and length if it has this kind */
+static const uint8_t *next(const uint8_t **p, const uint8_t *end, uint32_t tag, uint32_t *len)
+{
+	const uint8_t *at = *p + 4 + get16(*p);
+	*len = 0;
+	if (at + 4 > end || at + 4 + get16(at) > end) return 0;
+	*p = at;
+	if (get16(at + 2) != tag) return 0;
+	*len = get16(at);
+	return at + 4;
+}
+/* 0 number, request, vdev, priority, events; 20 dwell time active, passive, 28 rest at least, at most; 56 flags; 64 channels, addresses, 72 names, 76 bytes of elements; 84 address, 92 mask; then the parts */
+static void start_scan(const uint8_t *p, const uint8_t *end)
+{
+	const uint8_t *c = p + 4, *list, *names, *elements;
+	uint32_t n, all_names, addresses, bytes;
+	struct scan_order o;
+	if (get16(p + 2) != TAG_START_SCAN || get16(p) < 100 || !(list = next(&p, end, TAG_ARRAY_U32, &n))) return;
+	names = next(&p, end, TAG_ARRAY_FIXED, &all_names); next(&p, end, TAG_ARRAY_FIXED, &addresses); elements = next(&p, end, TAG_ARRAY_BYTES, &bytes);
+	o.id = get32(c); o.request = get32(c + 4); o.vdev = get32(c + 8); o.active = get32(c + 20); o.passive = get32(c + 24); o.rest = get32(c + 28); o.most_rest = get32(c + 32);
+	o.flags = get32(c + 56); o.names = all_names / 36; o.elements = get32(c + 76) < bytes ? get32(c + 76) : bytes; o.channels = 0;
+	for (uint32_t i = 0; i < 6; i++) { o.mac[i] = c[84 + i]; o.mask[i] = c[92 + i]; }
+	scan_start(&o, list, n / 4, names, elements);
+}
+/* what may be done on each channel, see start_vdev */
+static void channels(const uint8_t *p, const uint8_t *end)
+{
+	uint32_t n, i = 0;
+	const uint8_t *c = next(&p, end, TAG_ARRAY_STRUCT, &n);
+	if (c) for (const uint8_t *last = c + n; c + 28 <= last; c += 28) if (get16(c + 2) == TAG_CHANNEL) scan_law(i++, get32(c + 4), get32(c + 16), c[4 + 18] / 2, c[4 + 20]);
 }
 static void answer(uint32_t event, uint32_t tag, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
@@ -113,7 +150,8 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_VDEV_CREATE: vdev_create(get32(c), get32(c + 4), c + 12); break;
 	case CMD_VDEV_DELETE: vdev_delete(get32(c)); break;
 	case CMD_VDEV_START: case CMD_VDEV_RESTART: scan_stop(); start_vdev(c, end, cmd == CMD_VDEV_RESTART); break;
-	case CMD_VDEV_STOP: vdev_stop(get32(c)); answer(EV_STOPPED, TAG_STOPPED, get32(c), 0, 0, 0); break;
+	case CMD_CHANNELS: channels(m + 4, end); break;
+	case CMD_VDEV_STOP: scan_stop(); vdev_stop(get32(c)); answer(EV_STOPPED, TAG_STOPPED, get32(c), 0, 0, 0); break;
 	case CMD_VDEV_UP: vdev_up(get32(c), get32(c + 4), c + 8); break;
 	case CMD_VDEV_DOWN: vdev_down(get32(c)); break;
 	case CMD_KEY: install_key(c, end); break;

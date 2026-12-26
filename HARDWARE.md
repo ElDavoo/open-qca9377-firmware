@@ -106,7 +106,6 @@ The ROM has it all: reset of the MAC (`0x9398c0`), register values for the band,
 - Its calibration of the receive filter switches the antenna off and leaves it like that.
 - After changing values of the gain control the baseband has to be restarted: `0x1a20c` = 0, then 1.
 - `0xf0ac` and `0xf148` have to be set before anything is heard, see [Bluetooth](#sharing-with-bluetooth).
-- With the ROM's values the receiver is deaf above gain step 48 of 53 (limit in the lowest bits of `0x19e44`). Probably because the last stage of the preamplifier belongs to Bluetooth.
 - **`0x19e20` = `0x0a6bbbce` on 2.4 GHz** (in ath9k `AR_PHY_CCA_CTRL_0`). The ROM's tables leave `0x0a6803ce` there, and with that the beacons of our access point are 9 dB weaker: 1 to 3 Mbit/s instead of 60 in a bad hour. It is in
   no table, the closed firmware sets it while it runs. `0x19e6c` = 4 (instead of `0x24`) goes with it, about 1 dB or nothing.
 
@@ -118,13 +117,36 @@ register followed by: kind 0 one value; kind 2 the values for 2.4 and 5 GHz; kin
 | 1, 3 | MAC (3: by band) |
 | 2, 4, 14 | baseband (4: by band, 14: by width) |
 | 5 | analogue part, only if `0x6014` is not `0xcc008711` yet |
-| 6, 10 | gain of the receiver and its limits. Two versions, chosen by the board data, **not** by the band: bits 0-2 of byte `0xe7` (5 GHz) or `0x167` (2.4 GHz) |
+| 6, 7, 10 | gain of the receiver: a table at `0x1a000`, a second one at `0x1b000`, limits. Two versions, chosen by the board data, **not** by the band: bits 0-2 of byte `0xe7` (5 GHz) or `0x167` (2.4 GHz). Place 7 is not in the closed firmware's list, only in the one it works with |
 | 8, 9, 11 | gain of the transmitter (9: written through `0x1a7f0` address, `0x1a7f4` data). Two versions, bits 4-6 of the same bytes |
 | 17-20 | filters, through `0x19894`/`0x19898`; 17 and 19 or 18 and 20, depending on bit 10 of `0x1a208` |
 | 21, 23, 49 | more filters, transmitter, supply |
 
 Then on 5 GHz ten analogue registers get values for each 50 MHz from 4800 MHz on (ROM: `0x9575d0`), and what follows in the ROM builds on all this. So the tables have to be loaded at that point: our function `tables_load()` is called through the
 pointer at `0x4131b0`. Written later, they destroy the settings for 5 GHz. `scripts/tables.py` finds the newer tables in the closed firmware. With the ROM's old ones 13 % of the packets get lost on 2.4 GHz.
+
+**Two gain tables for the receiver.** `0x1a340` bit 29 decides which bit of the limits (`0x19e44`) says which one counts: 1: bit 24, 0: bit 25; then 0: `0x1a000`, 1: `0x1b000`. On 2.4 GHz `0x1a340` has to be `0x20000000`,
+which means the second one; the ROM leaves `0xa0000000`, and with bit 31 the channel is busy 70 % of the time. On 5 GHz it is 0. Without the second table the receiver is deaf with the newer limits.
+
+**The offset of the receiver** (`fw/offset.c`). Amplifiers and mixers add a constant voltage, more at high gain and different on each channel. To the unit that looks for frames that is a very regular signal: without a correction it finds 30000
+"frames" per second on 5180 to 5320 MHz and from 5700 on, and the channel is busy two thirds of the time. Two converters (I and Q, 0-255, 128 is about nothing) add a voltage of their own, taken from tables behind `0x1a7f0` (address)
+and `0x1a7f4` (data), upper half for a second antenna:
+
+| Address | |
+|---|---|
+| `0x300`, 32 values | by first amplifier (8 steps on 2.4 GHz, 7 on 5) * 4 + mixer (4) |
+| `0x380`, 16 | what is added, signed: second amplifier (4) * 4 + third (4) |
+| `0x3c0`, 4 | the closed firmware has values here from a measurement with `0x19e6c` = `0x21`; it works without |
+
+- The hardware measures on its own with bit 11 of `0x1a2c4` set when a calibration starts (bit 0), as many values as the lowest bits of `0x19e6c` say, into `0x19fa0`...: I, Q, I, Q, 8 bits each. With 7 of them and the amplifier of the antenna
+  off the later stages can be calculated: with `s` = value, `a = 0.289 (s6 - s3)`, `a + b = 0.354 (s5 - s3)`, `a + b + c = 2.755 (s4 - s3)`; the base is `s0 - a - b - c`, and what is added at second stage `i`, third stage `j` is
+  `D[i] (c + b E[j])` with D = 1.36, 1.22, 1.10, 1 and E = 3.82, 1.97, 1.
+- A meter shows the voltage: `0x6380` = `0xc12200` starts it, bit 13 is gone when it is ready (some 20 us), I in `0x63d0`, Q in `0x63d4`, signed. `0x63cc` sets the converters by hand, I | Q << 8, if the lowest two bits of `0x63c4` are 0.
+- The first stages depend on the channel: with the highest gain find the value where the meter shows 0. The difference to `s0` gets less with the gain. First amplifier, 2.4 GHz: 0.0025 0.0056 0.0154 0.023 0.048 0.095 0.184 1;
+  5 GHz: 0.0115 0.024 0.049 0.106 0.204 0.32 1. Mixer: 0.295 0.414 0.633 1 and 0.303 0.426 0.645 1.
+- Setting the gain by hand: 2.4 GHz `0x6000` bits 20-22 and 18-19, 5 GHz `0x6200` bits 6-8 and 4-5; then `0x6164` bits 10-11, `0x615c` bits 26-27. The whole thing takes 0.6 ms for a channel.
+
+**The noise** measured afterwards (`0x19e1c` bits 20-28, signed dBm) is then the same as with the closed firmware on every 5 GHz channel, within 1 dB.
 
 **The synthesizer.** `0x61a4`: bits 2-9 whole part, 10-31 fraction, bit 0 there is one, bit 1 hold while writing. Frequency = (whole + fraction / 2^22) * crystal * 3 * (d + 1) / 20, on 2.4 GHz / 40, crystal in units of 100 kHz (480). d is in `0x61bc`: bits
 28-30 for 2.4 GHz, 25-27 up to 5300 MHz, 22-24 above. That gives 72 MHz a step on 2.4 GHz and 144 on 5 GHz. `0x6194` bits 2-3: range, with limits at 5050, 5300 and 5700 MHz. **The ROM's function (`0x940980`) calculates with 4 instead of 3 on
@@ -286,10 +308,14 @@ that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
 - A computer next to the antenna is no measuring device for power: its receiver is overloaded. Acknowledgements of an access point some rooms away are.
 - Measure two settings in turns of a few frames (`scripts/compare`). The air changes within seconds; one after the other shows the air, not the setting.
 
+## Searching
+
+- Time and load of a channel: counters with 88 MHz at `0x180f8` (all), `0x180f4` (busy), `0x180f0` (receiving), `0x180ec` (sending). The driver wants them as WMI event `0x4002` at the beginning and the end of each channel; `iw survey dump` shows them.
+- A list of channels comes with command `0x3003`: MHz, flags (bit 7 only listen, 10 radar), power. Requests are only sent where neither is set.
+- With a connection: an empty frame with the bit for sleeping, 3 ms for what is still on its way, then the other channel, then the same frame without the bit. 159 of 160 pings survive a search on 37 channels.
+
 ## Not understood yet
 
-- 2.4 GHz: with the newer gain table (place 6) already there while the ROM sets up the channel the receiver gets stuck at once: no frames, no errors, never busy. Written after that it is fine, also through another calibration. With the newer
-  limits (place 10) it always gets stuck.
 - **Sending VHT**: no access point ever answered, with 20, 40 or 80 MHz. Descriptor, list of frames, key record and the time on the air as computed are the same as the original's. The counter of the
   time spent sending (`0x180ec`) says that MCS0 with 20 MHz and MCS4 with 80 MHz go out, while MCS4 with 20 MHz and MCS7 with 80 MHz end after 1 to 2 us, then with `0x200` in the last word of the
   report. Without effect: the registers of the MAC, the queues, the baseband and the block `0x20000` that are constant in the original while it sends and different here, group by group, set while
@@ -297,8 +323,6 @@ that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
   `station_force` and `tx_tweak` can be set while it runs. Until then HT with 40 MHz is used, also with 802.11ac access points.
 - `0x20000` = `0x1000`, `0x20004` = `0x3fc0001`, `0x20010` = `0x1549` (bit 2 is set while the original works): unknown block, switched on after the baseband.
 - Reading everything in `0x800`-`0xd00`, `0x1100`-`0x1400` and `0x5100`-`0x5140` blocks the bus afterwards. Which address does it is not known.
-- 5180 and 5260 MHz: 30000 false starts per second, on 5560 MHz only 1400.
-- Gain above step 48, see above.
 - The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.
 - About 300 register values that the original sets differently from the ROM: most make no measurable difference.
 - Words 7, 8, 11, 12 and 56-63 of the send descriptor.

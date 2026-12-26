@@ -4,9 +4,6 @@
 #include "radio.h"
 #include "tables.h"
 #include "hw.h"
-#ifndef OLD_ON_2G
-#define OLD_ON_2G (1 << 6 | 1 << 10)
-#endif
 enum { CLOCK_CONTROL = 0x1034, WIDTH = 0x1a204, MODE = 0x1a208, FILTERS = 1 << 10, ANALOGUE = 0x6014, ANALOGUE_LOADED = 0xcc008711, BOARD = 0x40a2e0, TYPES_5G = 0xe7, TYPES_2G = 0x167 };
 uint32_t tables_rom;
 /* the ROM's own list and what its loader puts into the places for the gains (boards of type 1) */
@@ -25,11 +22,7 @@ void tables_load(const struct channel *c, uint32_t how)
 {
 	uint32_t high = c->freq > 3000, wide = c->mode == 10 || c->mode == 13 ? 2 : c->mode == 6 || c->mode == 7 || c->mode == 9 || c->mode == 12;
 	uint32_t types = ((const uint8_t *)REG(BOARD))[high ? TYPES_5G : TYPES_2G], receiver = (types & 7) == 1, transmitter = types >> 4 & 1;
-	/*
-	 * 2.4 GHz: the receiver gets stuck at once if the newer gain table is there while the ROM sets up the channel, or with the newer limits. So first the ROM's, then tables_gain(). The
-	 * preamplifier is shared with Bluetooth on this band, probably it needs something that we do not do yet
-	 */
-	uint32_t old = tables_rom | (high ? 0 : OLD_ON_2G);
+	uint32_t old = tables_rom;
 	put(CLOCK_CONTROL, 0x303);
 	put(WIDTH, (get(WIDTH) & ~3u) | 1);
 	for (uint32_t place = 0; place < PLACES; place++) {
@@ -39,7 +32,7 @@ void tables_load(const struct channel *c, uint32_t how)
 			continue;
 		}
 		for (const struct table *t = tables; t->rows; t++)
-			if (t->place == place && (t->type == ANY_TYPE || t->type == (place == 6 || place == 10 ? receiver : transmitter))) load(place, t->kind, t->rows, t->row, high, wide, how);
+			if (t->place == place && (t->type == ANY_TYPE || t->type == (place == 6 || place == 7 || place == 10 ? receiver : transmitter))) load(place, t->kind, t->rows, t->row, high, wide, how);
 	}
 	if (high) {
 		uint32_t mhz = c->middle < 4800 ? 4800 : c->middle > 6000 ? 6000 : c->middle, at = 1 + (mhz - 4775) / 50;
@@ -49,10 +42,4 @@ void tables_load(const struct channel *c, uint32_t how)
 	put(CLOCK_CONTROL, 0x304);
 	put(0x183d4, get(0x183d4) | 1 << 30);
 	put(WIDTH, (get(WIDTH) & ~3u) | wide);
-}
-/* 2.4 GHz, after the channel has been set up */
-void tables_gain(void)
-{
-	uint32_t receiver = (((const uint8_t *)REG(BOARD))[TYPES_2G] & 7) == 1;
-	for (const struct table *t = tables; t->rows; t++) if (t->place == 6 && t->type == receiver) load(6, t->kind, t->rows, t->row, 0, 0, ~0u);
 }

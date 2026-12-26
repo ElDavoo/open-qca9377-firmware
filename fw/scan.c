@@ -1,50 +1,139 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Looking for networks: the host sends a list of channels, we listen on each of them for a while and pass on every beacon and every answer to a probe.
- * Only listening so far, nothing is sent: so a channel needs longer than the usual distance of 102 ms between two beacons, whatever the host asks for.
+ * Looking for networks: the host sends a list of channels. On each of them we listen for a while and pass on every beacon and every answer. Where the law allows to send first (the host's list
+ * of channels says so), we ask: once for everybody and once for each name that the host looks for, which is the only way to find networks that hide theirs. Then a short time is enough,
+ * elsewhere it has to be longer than the usual distance of 102 ms between two beacons.
+ * With a connection we go back to its channel after each one, so that it hardly notices. The access point keeps its frames for us meanwhile.
  */
 #include "fw.h"
 #include "radio.h"
 #include "receive.h"
+#include "transmit.h"
 #include "station.h"
-enum { CLOCK = 0x1054, CHANNELS = 64, SHORTEST = 110, FILTER = 0x180217 };	/* clock in microseconds; frames for all, beacons */
+enum { CLOCK = 0x1054, CHANNELS = 64, NAMES = 16, ELEMENTS = 512, SHORTEST = 110, SHORTEST_ACTIVE = 30, REST = 50, ASK_AGAIN = 20000, FILTER = 0x180217 };	/* clock in microseconds; frames for us and all, beacons */
 enum { STARTED = 1, COMPLETED = 2, FOREIGN_CHANNEL = 8, START_FAILED = 64 };
 enum { REASON_COMPLETED = 0, REASON_CANCELLED = 1, REASON_FAILED = 4 };
 enum { BAD = 1u << 30, DONE = 1u << 31, LENGTH = 0x3fff, CHECKSUM = 4, BEACON = 0x80, PROBE_ANSWER = 0x50 };
-static struct { uint32_t id, request, vdev, dwell, count, at, until, on; uint16_t channel[CHANNELS]; } scan;
-struct { uint32_t scans, channels, frames, bad, passed; } scan_counts;
+enum { SENT_FOR = 0x180ec, HEARD_FOR = 0x180f0, BUSY_FOR = 0x180f4, CYCLES = 0x180f8, NOISE = 0x19e1c };	/* counters with 88 MHz */
+enum { LISTEN_ONLY = 1 << 7, RADAR = 1 << 10 };			/* flags of a channel */
+static struct { struct scan_order o; uint32_t at, until, latest, busy, asked, on, away; uint16_t channel[CHANNELS]; uint8_t name[NAMES][33], elements[ELEMENTS], mac[6]; } scan;
+static struct { uint16_t mhz, flags; uint8_t dbm, gain; } law[CHANNELS];
+static uint32_t laws;
+struct { uint32_t scans, channels, frames, bad, passed, asked, tuning, away; } scan_counts;	/* tuning, away: microseconds, the longest time */
 
-static void tell(uint32_t event, uint32_t reason, uint32_t mhz) { wmi_scan_event(event, reason, mhz, scan.request, scan.id, scan.vdev); }
-static void finish(uint32_t event, uint32_t reason) { scan.on = 0; receive_stop(); station_return(); tell(event, reason, 0); }
-static uint32_t listen(void)
+/* what is allowed on a channel; the list comes again after each change of the country */
+void scan_law(uint32_t at, uint32_t mhz, uint32_t flags, uint32_t dbm, uint32_t gain)
 {
-	uint32_t mhz = scan.channel[scan.at];
-	if (!radio_tune(mhz) || !receive_start(FILTER)) return 0;
+	if (at >= CHANNELS) return;
+	law[at].mhz = mhz; law[at].flags = flags; law[at].dbm = dbm; law[at].gain = gain; laws = at + 1;
+}
+static void tell(uint32_t event, uint32_t reason, uint32_t mhz) { wmi_scan_event(event, reason, mhz, scan.o.request, scan.o.id, scan.o.vdev); }
+/* time and how much of it the channel was busy; the host takes the difference of begin and end */
+static void statistics(uint32_t end)
+{
+	int32_t noise = (int32_t)(get(NOISE) << 3) >> 23;
+	wmi_channel_info(scan.channel[scan.at], end, noise, get(BUSY_FOR), get(CYCLES));
+}
+static uint32_t random(void)
+{
+	static uint32_t s;
+	s ^= cycles() ^ get(CLOCK) << 7 ^ get(HEARD_FOR) ^ get(BUSY_FOR) << 16;
+	s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+	return s;
+}
+/* a request for one name or (length 0) for all */
+static void ask(const uint8_t *name, uint32_t mhz)
+{
+	static uint8_t f[24 + 34 + ELEMENTS] __attribute__((aligned(4)));
+	static uint32_t number;
+	uint32_t n = 24, ok, len = name ? name[0] : 0;
+	rom_memset(f, 0, 24);
+	f[0] = 0x40;
+	for (uint32_t i = 0; i < 6; i++) { f[4 + i] = f[16 + i] = 0xff; f[10 + i] = scan.mac[i]; }
+	f[22] = number << 4; f[23] = number++ >> 4;
+	f[n++] = 0; f[n++] = len;
+	for (uint32_t i = 0; i < len; i++) f[n++] = name[1 + i];
+	for (uint32_t i = 0; i < scan.o.elements; i++) f[n++] = scan.elements[i];
+	transmit(f, n, mhz < 3000 ? RATE_1M : RATE_6M, &ok);
+	scan_counts.asked++;
+}
+static void ask_all(void)
+{
+	uint32_t mhz = scan.channel[scan.at], all = 0;
+	for (uint32_t i = 0; i < scan.o.names; i++) { ask(scan.name[i], mhz); all |= !scan.name[i][0]; }
+	if (!all && scan.o.flags & SCAN_ASK_ALL) ask(0, mhz);
+	scan.asked++;
+}
+static void home(void)
+{
+	if (!scan.away) return;
+	statistics(1);
+	receive_stop();
+	scan.away = 0;
+	station_return();
+}
+static void finish(uint32_t event, uint32_t reason) { scan.on = 0; home(); tell(event, reason, 0); }
+static uint32_t leave(void)
+{
+	uint32_t mhz = scan.channel[scan.at], from = get(CLOCK), may = 0, i;
+	if (!scan.away) station_leave();
+	scan.away = 1; scan.asked = 0;
+	for (i = 0; i < laws && law[i].mhz != mhz; i++) ;
+	radio_allowed(i < laws ? law[i].dbm : 0, i < laws ? law[i].gain : 0);
+	if (!radio_tune(mhz)) return 0;
+	radio_address(scan.mac, (const uint8_t *)"\0\0\0\0\0", 0);
+	if (!receive_start(FILTER)) return 0;
+	transmit_start();
+	if (get(CLOCK) - from > scan_counts.tuning) scan_counts.tuning = get(CLOCK) - from;
 	scan_counts.channels++;
-	scan.until = get(CLOCK) + scan.dwell * 1000;
+	statistics(0);
 	tell(FOREIGN_CHANNEL, REASON_COMPLETED, mhz);
+	may = !(scan.o.flags & SCAN_LISTEN_ONLY) && i < laws && !(law[i].flags & (LISTEN_ONLY | RADAR)) && scan.o.names;
+	if (may) ask_all(); else scan.asked = 2;
+	i = may ? scan.o.active : scan.o.passive;
+	if (i < (may ? SHORTEST_ACTIVE : SHORTEST)) i = may ? SHORTEST_ACTIVE : SHORTEST;
+	scan.until = get(CLOCK) + i * 1000;
 	return 1;
 }
-void scan_start(uint32_t id, uint32_t request, uint32_t vdev, uint32_t dwell, const uint8_t *channels, uint32_t count)
+/* channels: 4 bytes each. names: 36 bytes each, length first */
+void scan_start(const struct scan_order *o, const uint8_t *channels, uint32_t count, const uint8_t *names, const uint8_t *elements)
 {
 	if (scan.on) finish(COMPLETED, REASON_CANCELLED);
-	scan.id = id; scan.request = request; scan.vdev = vdev; scan.dwell = dwell < SHORTEST ? SHORTEST : dwell; scan.at = 0;
-	scan.count = count < CHANNELS ? count : CHANNELS;
-	for (uint32_t i = 0; i < scan.count; i++) scan.channel[i] = get32(channels + 4 * i);
+	scan.o = *o; scan.at = 0;
+	if (scan.o.names > NAMES) scan.o.names = NAMES;
+	if (scan.o.elements > ELEMENTS) scan.o.elements = 0;
+	scan.o.channels = count < CHANNELS ? count : CHANNELS;
+	for (uint32_t i = 0; i < scan.o.channels; i++) scan.channel[i] = get32(channels + 4 * i);
+	for (uint32_t i = 0; i < scan.o.names; i++) {
+		uint32_t n = get32(names + 36 * i);
+		scan.name[i][0] = n > 32 ? 32 : n;
+		for (uint32_t j = 0; j < 32; j++) scan.name[i][1 + j] = names[36 * i + 4 + j];
+	}
+	for (uint32_t i = 0; i < scan.o.elements; i++) scan.elements[i] = elements[i];
+	/* the host may want another address for the requests, partly or completely made up; the hardware then acknowledges the answers to that one */
+	for (uint32_t i = 0; i < 6; i++) scan.mac[i] = scan.o.flags & SCAN_OTHER_ADDRESS ? (o->mac[i] & o->mask[i]) | (random() >> 11 & ~o->mask[i]) : station_mac(o->vdev)[i];
 	scan_counts.scans++;
 	tell(STARTED, REASON_COMPLETED, 0);
-	station_leave();
 	scan.on = 1;
-	if (!scan.count) finish(COMPLETED, REASON_COMPLETED);
-	else if (!listen()) finish(START_FAILED, REASON_FAILED);
+	if (!scan.o.channels) finish(COMPLETED, REASON_COMPLETED);
+	else if (!leave()) finish(START_FAILED, REASON_FAILED);
 }
 uint32_t scan_on(void) { return scan.on; }
+uint32_t scan_away(void) { return scan.away; }
 void scan_stop(void) { if (scan.on) finish(COMPLETED, REASON_CANCELLED); }
 /* called again and again by the main loop */
 void scan_run(void)
 {
 	struct rx *r;
+	uint32_t now;
 	if (!scan.on) return;
+	now = get(CLOCK);
+	if (!scan.away) {						/* back on our channel for a while: longer if there is something to do */
+		if ((int32_t)(now - scan.until) < 0) return;
+		if (station_traffic() != scan.busy && (int32_t)(now - scan.latest) < 0) { scan.busy = station_traffic(); scan.until = now + 10000; return; }
+		if (!leave()) finish(COMPLETED, REASON_FAILED);
+		return;
+	}
 	if ((r = receive_next())) {
 		uint32_t len = r->packet_start[0] & LENGTH, type = r->head[0];
 		scan_counts.frames++;
@@ -55,7 +144,16 @@ void scan_run(void)
 		}
 		receive_done();
 	}
-	if ((int32_t)(get(CLOCK) - scan.until) < 0) return;
-	if (++scan.at == scan.count) finish(COMPLETED, REASON_COMPLETED);
-	else if (!listen()) finish(COMPLETED, REASON_FAILED);
+	if (scan.asked == 1 && (int32_t)(now - (scan.until - ASK_AGAIN)) > 0) ask_all();
+	if ((int32_t)(now - scan.until) < 0) return;
+	if (scan.at + 1 == scan.o.channels) { finish(COMPLETED, REASON_COMPLETED); return; }
+	if (station_home()) {
+		home();
+		scan.at++;
+		scan.busy = station_traffic(); now = get(CLOCK);
+		scan.until = now + (scan.o.rest < REST ? REST : scan.o.rest) * 1000; scan.latest = now + scan.o.most_rest * 1000;
+	} else {
+		statistics(1); scan.at++;
+		if (!leave()) finish(COMPLETED, REASON_FAILED);
+	}
 }
