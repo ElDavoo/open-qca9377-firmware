@@ -28,13 +28,27 @@ uint32_t receive_start(uint32_t filter)
 	return (uint32_t)memory;
 }
 void receive_filter(uint32_t filter) { put(FILTER, filter); }
-struct rx *receive_next(void) { return next == rom_ring_get(0) ? 0 : buffers[next]; }
+/*
+ * A frame that does not fit goes on in the next buffers, and these hold nothing but its bytes from the very beginning. Nearly always it is a damaged one with a wrong length. Who takes the rest for a new
+ * frame reads a description that is none. So: how many buffers belong to this one?
+ */
+static uint32_t parts(const struct rx *r)
+{
+	uint32_t more = r->attention >> 31 ? r->fragments & 0xff : 0;
+	return more < RX_BUFFERS / 4 ? 1 + more : 1;
+}
 uint32_t receive_waiting(void) { return (rom_ring_get(0) + RX_BUFFERS - next) % RX_BUFFERS; }
+struct rx *receive_next(void) { uint32_t n = receive_waiting(); return n && parts(buffers[next]) <= n ? buffers[next] : 0; }
+uint32_t receive_split;						/* frames with more than one buffer */
 void receive_done(void)
 {
-	buffers[next]->attention = 0;
-	rom_ring_set(0, next);
-	next = (next + 1) % RX_BUFFERS;
+	uint32_t n = parts(buffers[next]);
+	receive_split += n > 1;
+	while (n--) {
+		buffers[next]->attention = buffers[next]->fragments = 0;
+		rom_ring_set(0, next);
+		next = (next + 1) % RX_BUFFERS;
+	}
 }
 void receive_stop(void)
 {

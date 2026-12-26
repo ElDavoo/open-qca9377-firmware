@@ -44,6 +44,7 @@ void wmi_receive(uint8_t *m, uint32_t len);
 
 void wmi_scan_event(uint32_t event, uint32_t reason, uint32_t mhz, uint32_t request, uint32_t id, uint32_t vdev);
 void wmi_lost(uint32_t vdev);			/* no beacons any more */
+void wmi_partner_lost(uint32_t vdev, const uint8_t *mac);
 void wmi_gone(const uint8_t *mac);
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles);
 void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t snr);	/* passes a received management frame on */

@@ -27,6 +27,7 @@ void station_leave(void);			/* a scan takes the radio */
 void station_return(void);
 const uint8_t *station_mac(uint32_t vdev);
 uint32_t station_traffic(void);			/* frames in both directions so far */
+uint8_t *station_direct(uint32_t vdev, uint8_t *packet, uint32_t *len);	/* for another station of the same network, without the access point (TDLS): makes a frame out of a packet in Ethernet's format; needs 20 bytes in front of it */
 uint32_t station_quiet(void);			/* nothing to send, nothing received */
 enum { NO_LINK = ~0u };
 uint32_t station_link(uint32_t *alone);		/* the vdev that is connected to an access point; whether it is the only one */

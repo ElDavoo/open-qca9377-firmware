@@ -26,6 +26,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | **Bluetooth at the same time** | one antenna for both. While the tablet sends at full speed on 2.4 GHz, Bluetooth connects as fast and answers as evenly as with the vendor's firmware, and Wi-Fi keeps 14 to 24 Mbit/s instead of 2 to 4. On 5 GHz they do not disturb each other. Not tested with sound |
 | **Wi-Fi Direct** (P2P) | found by others and finds them, agrees with a phone on a group (WPS); as its host 40 and 38 Mbit/s on 2.4 GHz with a phone, while connected to the router on the same channel. Without power saving for the group (NoA) |
+| **Direct links** (TDLS) | two devices of the same network talk without the detour through the access point: with a phone 97 to 101 Mbit/s to the tablet instead of 53 to 76, and as fast as before (45 to 56) in the other direction. Ended when the partner does not answer any more |
 | Roaming | between the two bands of a router, 8 of 8 times, up to 0.4 s without connection; Android decides when |
 | **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
@@ -38,7 +39,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** WDS (4-address frames), TDLS; calibration of the transmitter for the fastest rates.
+**Missing:** WDS (4-address frames); calibration of the transmitter for the fastest rates.
 
 ## Devices with this chip
 

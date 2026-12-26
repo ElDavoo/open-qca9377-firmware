@@ -192,6 +192,7 @@ uint32_t station_link(uint32_t *alone)
 	struct vdev *v = client();
 	*alone = 1;
 	for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && &vdevs[i] != v) *alone = 0;
+	for (uint32_t i = 0; v && i < PEERS; i++) if (peers[i].on && peers[i].flags && &vdevs[peers[i].vdev] == v && !same(peers[i].mac, v->bssid)) *alone = 0;	/* the partner of a direct link does not know when we sleep */
 	return v ? v - vdevs : NO_LINK;
 }
 void station_leave(void)
@@ -438,6 +439,20 @@ uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t plai
 	return 0;
 }
 static struct peer *peer_for(const struct waiting *w) { return w->peer && peers[w->peer - 1].on ? &peers[w->peer - 1] : 0; }
+/* TDLS: the partner is a station like any other. The frame goes to it directly and only names the access point as the network */
+uint8_t *station_direct(uint32_t vdev, uint8_t *e, uint32_t *len)
+{
+	static const uint8_t llc[6] = { 0xaa, 0xaa, 3, 0, 0, 0 };
+	uint8_t to[6], from[6], *f = e - 20;
+	struct peer *p = peer_of(e);
+	if (vdev >= VDEVS || !p || !(p->flags & PEER_QOS) || *len < 14) return 0;
+	copy(to, e, 6); copy(from, e + 6, 6);
+	for (uint32_t i = 12; i < *len; i++) f[18 + i] = e[i];		/* two bytes to the front, so that it begins at a whole word */
+	rom_memset(f, 0, 24); f[0] = DATA;
+	copy(f + 4, to, 6); copy(f + 10, from, 6); copy(f + 16, vdevs[vdev].bssid, 6); copy(f + 24, llc, 6);
+	*len += 18;
+	return f;
+}
 /*
  * The end of a frame: arrived 0, thrown away 1, nobody answered 2. Its place, its buffer and the credit of the host are only free when all older ones have ended too: so they go back in
  * the order in which they came, and the host never sends more than there is room for.
@@ -470,7 +485,7 @@ static void finished(struct waiting *w, uint32_t result)
 static uint32_t sleepers(uint32_t vdev) { for (uint32_t i = 0; i < PEERS; i++) if (peers[i].on && peers[i].vdev == vdev && peers[i].sleeps) return 1; return 0; }
 static void drop(struct held *h) { if (h->w.flag) *h->w.flag = 0; if (h->w.id) htt_report(h->w.id, 2); h->used = 0; }
 /* A station can go without a word. After GONE without any sign of it and SILENT attempts in vain the host hears of it; and what waits for one that sleeps is thrown away when it is TOO_OLD */
-enum { GONE = 5000000, SILENT = 24, TOO_OLD = 8000000 };
+enum { GONE = 5000000, PARTNER_GONE = 1000000, PARTNER_SILENT = 8, SILENT = 24, TOO_OLD = 8000000 };
 #ifdef EXPERIMENT
 uint32_t station_away;				/* as if all of them had vanished */
 #else
@@ -479,6 +494,7 @@ enum { station_away = 0 };
 static void alive(struct peer *p) { if (p && !station_away) { p->heard = get(CLOCK); p->silent = 0; } }
 static void unanswered(struct peer *p)
 {
+	if (p && vdevs[p->vdev].type == TYPE_STATION && !same(p->mac, vdevs[p->vdev].bssid) && ++p->silent >= PARTNER_SILENT) { if (get(CLOCK) - p->heard > PARTNER_GONE) { p->silent = 0; p->heard = get(CLOCK); wmi_partner_lost(p->vdev, p->mac); } }
 	if (!p || vdevs[p->vdev].type != TYPE_AP || ++p->silent < SILENT || get(CLOCK) - p->heard < GONE) return;
 	p->heard = get(CLOCK); p->silent = 0; hold_counts.kicked++;
 	wmi_gone(p->mac);
@@ -799,7 +815,7 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 		for (uint32_t i = head; i--;) f[i + CCMP_HEADER] = f[i];			/* the host wants the frame without the header of the encryption */
 		f += CCMP_HEADER;
 	} else if (p->pair.on && !(len >= head + 8 && f[head + 6] == 0x88 && f[head + 7] == 0x8e)) return;	/* unencrypted only for logging in */
-	if (vdevs[p->vdev].type == TYPE_STATION) power_frame(many, f_flags);
+	if (vdevs[p->vdev].type == TYPE_STATION && f_flags & 2) power_frame(many, f_flags);	/* 2: from the access point */
 	if (wake_asleep() && !wake_data(p->vdev, f, head, len)) return;
 	station_counts.to_host++;
 	uint32_t from = get(CLOCK);

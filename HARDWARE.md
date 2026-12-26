@@ -185,6 +185,8 @@ Rings of pointers to buffers. The hardware writes a description into the buffer,
 copy of the header, the frame. Their bits are the ones of `rx_desc.h` in ath10k.
 
 - `0x10200`: rings, `0x102e0 + 4n`: how far we are, `0x102c0 + 4n`: on. `0x17024 + 4n`: which frames go to which ring.
+- **A frame that does not fit goes on in the next buffer**, which then holds only its bytes from the very beginning, no description. The lowest byte of the second word (`rx_frag_info`) says how many more there are. Nearly always these are
+  damaged frames with a wrong length: some per 100,000. Who does not skip the rest reads payload as a description, and bit 31 is often set in it.
 - Attention bit 30: wrong checksum, bit 31: complete. The length includes the 4 bytes of the checksum.
 - `radio_start[4] & 0xff`: signal over noise in dB. `radio_end[16]`: time in microseconds. `radio_end[18] >> 8 & 0xff`: error of the baseband, numbers as in ath9k (`0x11` OFDM timing, `0x19`
   CCK timing); these only come with bit 8 of the filter `0x1803c`.
@@ -362,6 +364,10 @@ frames (802.11w), Linux has to know it, and it is woken. The kernel's driver say
 **Being on another channel for a while** (Wi-Fi Direct listens like that, and agrees with others): for the driver it is a search of one channel with flag 1 (only listen) and without flag `0x20`. In the TLV protocol that flag means
 "no requests of others", the driver turns it round; all ordinary searches have it. Then requests to search (`0x40`) and all management frames for the own address go up. The filter needs more than bit 7 to let the requests through
 (`0x189cbf` works). Frames the host wants to send for this interface go out at once on this channel, with 6 Mbit/s, and it waits for the report of each.
+
+**Direct links (TDLS)**: service 36. Linux and wpa_supplicant do all the talking; the firmware only gets one more station in the same network, with a key of its own. The driver sends packets for it in Ethernet's format (kind 2 in the
+description: addresses, type, data), and the firmware makes a frame of them: neither to nor from an access point, third address: the network. While there is such a partner the radio stays on, because it does not know when we sleep.
+Event `0x20001` with structure 202 (address, 1, 0, interface) tells the driver that it does not answer any more. The two commands `0x20001` and `0x20002` can be ignored.
 
 **Searching by itself** (`fw/seek.c`; service bit 17, Android: PNO). With the screen off and no network the host gives a list of names that it knows (`0x18001`: flags 2 = begin, 1 = end; how often: a short period for the first rounds, then a long one; per name whether it hides, and the least strength).
 We search on these channels again and again. The host only gets the beacons and answers of those that it knows, then the event `0x18001`. If it sleeps it is woken, reason 0. Without any network the radio sleeps between two searches, 99.9 % of the time.
