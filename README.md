@@ -22,6 +22,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Connected and a hotspot at once (repeater) | works on the same channel. Tried on 2.4 GHz: a phone reaches router and internet through the tablet; the hotspot does not notice it when the tablet searches or connects again |
 | TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89 |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
+| **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
@@ -84,10 +85,14 @@ tcpdump -i mon0 -w heard.pcap            # Wireshark, Kismet... ; scripts/heard 
 Everything the chip can decode arrives: management, RTS, CTS, acknowledgements, reports for beamforming, data of others, with signal strength. The limits:
 
 - One antenna: frames with two streams, which most laptops and phones send at close range, cannot be received. Nobody can change that.
-- The Linux driver does not pass on the data rate, so the capture always says the slowest one.
+- The unmodified Linux driver does not pass on the data rate, so the capture always says the slowest one. With [this patch](https://github.com/alessandro-fontana/linux-exynos7870/pull/4) it shows the real one: 802.11b/g/a, HT, VHT.
 - The driver clears the "protected" bit of encrypted frames. The firmware uses a way around it that restores frames with CCMP, a traffic class and key 0 exactly, that is nearly all encrypted data from and to a single station.
   Other encrypted ones, mostly to all stations, are complete but look as if they were not encrypted.
 - Frames above 1700 bytes are cut off, those with a wrong checksum are left out.
+
+**Frame injection** (sending frames of your own through the monitor interface, e.g. with Scapy) works too, but only with [the same patch](https://github.com/alessandro-fontana/linux-exynos7870/pull/4): the unmodified driver refuses
+such frames before they reach the chip. `t/inject.c` is an example: it announces a network that does not exist, and other devices list it. All of them go out at the slowest rate of the band, whatever the radiotap header asks for.
+Only on channels where the rules of the country allow to start sending, which Linux checks. Use it only on networks that are yours.
 
 ## How it works
 

@@ -13,6 +13,12 @@ void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on)
 	htc_send(EP_HTT, on ? 12 : 4);
 }
 /* a received data frame: type, 16: no traffic class, number of the station; one range; strength; ...; description of 20 bytes, one whole frame; one good one */
+static uint32_t plcp[3];					/* as in the message: bits 24-31 of the first word, then two of 24 bits */
+void htt_rate(const uint32_t *s)
+{
+	enum { SLOW_KIND = 1 << 4, VALID = 1 << 7 };			/* 802.11b; the start of the packet was seen */
+	plcp[0] = VALID | (s[0] & 0xf) << 1 | (s[0] & SLOW_KIND ? 1 << 5 : 0); plcp[1] = (s[0] & 0xff000000) | (s[1] & 0xffffff); plcp[2] = s[2] & 0xffffff;
+}
 void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number)
 {
 	enum { HEAD = 56, DESCRIPTION = 20 };
@@ -22,7 +28,7 @@ void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t str
 	rom_memset(m, 0, HEAD + DESCRIPTION);
 	put32(m, T2H_FRAME | (number ? tid : 16) << 8 | peer << 16);
 	put32(m + 4, 1 << 24);
-	m[8] = strength;
+	m[8] = strength; m[11] = plcp[0]; put32(m + 36, plcp[1]); put32(m + 40, plcp[2]);
 	put16(m + 44, 4);
 	put32(m + 48, DESCRIPTION << 16 | 3u << 24);
 	put32(m + 52, 1 | 1 << 8);
@@ -73,7 +79,9 @@ void htt_ready(void) { back = STATION_ROOM; }
 static uint32_t send(uint8_t *m, uint32_t len, uint32_t number)
 {
 	uint32_t flags = get16(m + 2), n = get16(m + 4), id = get16(m + 6) | (flags & WANTS_REPORT ? REPORT : 0);
-	if (n + FRAME_HEAD <= len && !station_send(flags & 0x3f, m + FRAME_HEAD, n, m[1] & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
+	enum { KIND_OF_FRAME = 5 };					/* 0: raw, from a monitor interface */
+	if (n + FRAME_HEAD <= len && !(m[1] >> KIND_OF_FRAME)) { if (!station_raw(flags & 0x3f, m + FRAME_HEAD, n, id, number)) return 1; }
+	else if (n + FRAME_HEAD <= len && !station_send(flags & 0x3f, m + FRAME_HEAD, n, m[1] & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
 	htt_counts.thrown++;
 	htt_sent(id, 1);
 	return 0;

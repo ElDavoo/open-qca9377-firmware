@@ -442,6 +442,13 @@ static struct peer *peer_for(const struct waiting *w) { return w->peer && peers[
  * The end of a frame: arrived 0, thrown away 1, nobody answered 2. Its place, its buffer and the credit of the host are only free when all older ones have ended too: so they go back in
  * the order in which they came, and the host never sends more than there is room for.
  */
+uint32_t station_raw(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t id, uint32_t box)
+{
+	if (vdev >= VDEVS || !vdevs[vdev].on || !vdevs[vdev].mhz || len < 10 || len > LONGEST || !room()) return 1;
+	enqueue(vdev, 0, frame, len, id, box);
+	count++;
+	return 0;
+}
 static void clear_front(void)
 {
 	while (count && waiting[first].done) {
@@ -756,6 +763,7 @@ static void take(void)
 	if (!(r->attention & BAD) && r->attention & DONE) {
 		uint32_t len = r->packet_start[0] & LENGTH, kind = r->head[0] & KIND, strength = r->radio_start[4] & 0xff;
 		uint8_t *f = r->data;
+		if (r->attention & 1) htt_rate(&r->radio_start[5]);		/* the first of a bundle */
 		station_counts.received++;
 		for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].type == TYPE_MONITOR) { id = 1; hears |= vdevs[i].hears; }
 		if (id) { if (hears && len >= 10 + CHECKSUM) overheard(r, len - CHECKSUM, strength); else station_overheard.skipped++; goto next; }

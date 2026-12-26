@@ -32,6 +32,8 @@ void htc_send(uint32_t ep, uint32_t len);
 void htt_ready(void);
 uint32_t htt_receive(uint8_t *m, uint32_t len, uint32_t number);
 void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on);
+/* the start of the last received packet, as the hardware writes it: kind, rate; then the two SIG words of HT or VHT. For the host */
+void htt_rate(const uint32_t *start);
 void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number);
 void htt_secret(uint32_t peer, uint32_t on);
 void htt_sent(uint32_t id, uint32_t result);

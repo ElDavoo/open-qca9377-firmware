@@ -89,7 +89,12 @@ if __name__ == '__main__':
         sys.exit()
     if sys.argv[1] == 'replace':
         entry, parts, sym = elf(open(sys.argv[3], 'rb').read())
-        open(sys.argv[4], 'wb').write(container([(n, sgmt(entry, parts) if n == 'fw' else d) for n, d in elements(open(sys.argv[2], 'rb').read())]))
+        def ours(name, d):
+            if name == 'fw': return sgmt(entry, parts)
+            if name == 'version': return b'open-qca9377-firmware\0'        # the driver shows it in the log
+            if name == 'features': return bytes([d[0], d[1] | 1 << 10 - 8])    # raw-mode: we take frames from monitor interfaces
+            return d
+        open(sys.argv[4], 'wb').write(container([(n, ours(n, d)) for n, d in elements(open(sys.argv[2], 'rb').read())]))
         sys.exit()
     for name, d in elements(open(sys.argv[2], 'rb').read()):
         if d[:4] != b'SGMT':

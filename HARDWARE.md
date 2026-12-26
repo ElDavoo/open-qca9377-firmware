@@ -112,6 +112,12 @@ Received data goes up as HTT `RX_IND`: 802.11 frame, decrypted, without the head
 that do not exist (`PEER_MAP`) when an interface of type monitor (4) goes up, and takes them back (`PEER_UNMAP`) before it is removed. The driver clears the bit "protected" of each frame, unless the station uses CCMP
 (`SEC_IND`) and the frame has a traffic class: then it sets the bit and writes a CCMP header from the packet number in the description. So such frames are sent to it without theirs and come out as they were.
 
+**Rates of received frames** have fields in `RX_IND` that the original leaves empty and the driver ignores: byte 11 has bit 7 "valid", bit 5 "802.11b", bits 1-4 the rate code; bytes 36-38 and 40-42 the two SIG words of HT or VHT,
+byte 39 the kind (4: slow, 8: HT, 12: VHT). They are the words the hardware writes in front of a packet (`radio_start[5]` to `[7]`), only the first packet of a bundle has them.
+
+**Sending from a monitor interface.** The driver calls such frames raw (packet type 0 in bits 5-7 of byte 1 of `TX_FRM`) and drops them itself, unless the container of the firmware announces `raw-mode` (feature 10) *and* the driver is patched, or the whole
+device is in raw mode (module parameter `rawmode`), where the driver no longer lets the chip encrypt anything.
+
 **Switching off.** The driver sends `PDEV_SUSPEND` (`0x11001`) and waits one second for HTC message 6 on endpoint 0.
 
 ## Setting up the radio
