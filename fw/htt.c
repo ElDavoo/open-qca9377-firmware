@@ -42,9 +42,9 @@ void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t str
  * overflow after a tenth of a second and the frame be lost). A place is free again when its frame is done. Only for the frames of logging in and out the host wants to know what became of
  * them: result 0: acknowledged, 1: thrown away, 2: no answer.
  * Never more than AT_ONCE for the host: the driver puts up to 32 messages, 1792 bytes each, into one transfer, which has to end where the mailbox ends. But mailbox 1 has only 36 KB: a
- * longer one begins in the space of mailbox 0 and all its frames end up there.
+ * longer one begins in the space of mailbox 0 and all its frames end up there. Mailbox 0 has 56 KB, enough for all 32.
  */
-enum { AT_ONCE = 36 * 1024 / HTC_ROOM };
+#define AT_ONCE ((mbox_frames ? 36u : 56u) * 1024 / HTC_ROOM)
 static uint32_t back;						/* places that are free and not promised to the host */
 struct { uint32_t given, came, frames, thrown, messages; } htt_counts;
 void htt_sent(uint32_t id, uint32_t result)

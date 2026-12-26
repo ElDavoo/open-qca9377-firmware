@@ -23,6 +23,7 @@ uint32_t radio_channel(uint32_t freq);
 uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode);
 uint32_t radio_mode_mhz(uint32_t mode);
 extern uint32_t radio_width;		/* 20, 40, 80 */
+uint32_t radio_strength(uint32_t raw, uint32_t wide);	/* what the receiver says, as the host wants it: dB over -95 dBm; wide: 0-2: 20, 40, 80 MHz */
 uint32_t radio_tune(uint32_t freq);	/* MHz; ready to receive afterwards */
 uint32_t radio_calibrate(uint32_t what, uint32_t only);
 uint32_t radio_offsets(uint32_t five);			/* offset.c: corrects the constant voltage of the receiver on this channel; 1: worked */

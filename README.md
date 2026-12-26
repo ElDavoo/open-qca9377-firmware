@@ -16,8 +16,9 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Protected management frames (802.11w, PMF) | work, tried as an access point that requires them. WPA3 needs nothing else from the firmware (its login, SAE, is done by Linux), but we had no device to try it with |
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
 | 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
-| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 87 to 94 Mbit/s (closed firmware: 50, 50, 114), from it 61 to 70 (98 to 101), then still with 802.11n |
-| The same later, far from the router (weak signal), 802.11ac also for sending, in turns | from the tablet 81 to 84 Mbit/s (closed firmware: 74, with 802.11n only: 61), to it 46 to 53 (30) |
+| TCP on 5 GHz, 80 MHz, in turns, the computer on 2.4 GHz | to the tablet 101 to 104 Mbit/s, from it 98 (closed firmware: 104 to 110, 98 to 101). More does not fit through the tablet's SDIO bus: UDP 119 (117) |
+| the computer on the same channel, so that everything is on the air twice | to the tablet 74 to 77 Mbit/s (closed firmware: 43 to 48), from it 86 to 99 (99 to 103) |
+| far from the router (weak signal) | from the tablet 81 to 84 Mbit/s (74), to it 46 to 53 (30) |
 | TCP on 2.4 GHz, far from the router, three rounds in turns; it varies a lot | to the tablet 34 to 100 Mbit/s, on average 61 (closed firmware: 3 to 90, 36), from it 27 to 38, 31 (1 to 29, 17) |
 | **Access point** (hotspot), WPA2 and open | works on 2.4 and 5 GHz with 20 and 40 MHz: beacons, answers to searches, clients that sleep, frames for everybody, up to 17 clients (tried with one); see [below](#hotspot) |
 | Connected and a hotspot at once (repeater) | works on the same channel. Tried on 2.4 GHz: a phone reaches router and internet through the tablet; the hotspot does not notice it when the tablet searches or connects again |

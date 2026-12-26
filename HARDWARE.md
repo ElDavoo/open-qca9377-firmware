@@ -78,6 +78,8 @@ and up, length below. After giving back descriptors, a write to the control regi
   `tx overflow interrupt error`, often nothing.
 - **Never give the host more than 20 credits of 1792 bytes at once.** It puts up to 32 messages into one transfer. A transfer has to end at the end of the mailbox's address range, so the driver begins that much before the end. Mailbox 1 has
   36 KB, 32 messages are 56 KB: it begins in the range of mailbox 0, and all these frames arrive there. (This is a fault of Linux's `ath10k_htc_send_bundle_skbs()`, seen in 7.3.)
+- **Better: change mailboxes.** The driver sets bit 0 of `hi_acs_flags` (`0x4008c0`). If the firmware sets bit 16 before it starts, frames come through mailbox 0, which has 56 KB, exactly the 32 messages, and commands through
+  mailbox 1. The messages that connect the services stay in mailbox 0. With 32 credits instead of 20: 89 instead of 85 Mbit/s.
 
 ### Bundles
 
@@ -192,6 +194,10 @@ copy of the header, the frame. Their bits are the ones of `rx_desc.h` in ath10k.
 ## The channel is busy
 
 This cost most of the time, and was the difference between "connects sometimes" and "works".
+
+**Signal strength is counted from the noise floor** (low byte of the fifth word in front of a frame, dB). Loading another floor moves it by as much; the original has -109 dBm on 5 GHz and -110 on 2.4. The host takes the
+result as dB over -95 dBm. Without a loaded floor, as while searching, where it takes too long, it is the same as with the original's on 2.4 GHz and 6 dB more on 5 GHz. Of a frame with 40 or 80 MHz it counts only 20: 3 or 6 dB are
+missing. Only the first frame of a bundle has a valid one.
 
 **A noise floor has to be loaded into the baseband.** "Busy" is measured against it. Without one the signal (`0x1806c` bit 11: clear) flickers, 20,000 to 40,000 changes per second. Then
 

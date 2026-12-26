@@ -14,7 +14,7 @@ uint32_t mbox_quiet(void);
 void htt_run(void);
 extern uint32_t mbox_bundles;
 uint8_t *mbox_get(uint32_t box, uint32_t *len, uint32_t *number);
-enum { FRAME_BOX = 1 };
+extern uint32_t mbox_frames;					/* the mailbox for frames, 0 or 1; the other one is for commands */
 void mbox_done(uint32_t box, uint32_t number);
 uint8_t *mbox_room(void);
 void mbox_send(uint32_t len);

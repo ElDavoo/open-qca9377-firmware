@@ -24,7 +24,8 @@ const uint32_t *radio_values[2] = { (const uint32_t *)0x428000, (const uint32_t 
 /* our own register writes, like trace/ does it for the vendor's firmware: pairs of address and value from 0x418000; word 0: how many */
 static void write_seen(uint32_t a, uint32_t v) { uint32_t n = REG(0x418000); if (n < 12000) { REG(0x418008 + 8 * n) = a; REG(0x41800c + 8 * n) = v; REG(0x418000) = n + 1; } }
 static uint32_t watch(void) { REG(0x418000) = 0; REG(0x408580) = REG(0x408584) = REG(0x408588) = (uint32_t)write_seen; return 1; }
-/* listens for so many ms: frames by type and subtype (32 + 32 counters), then: complete, checksum errors, strongest signal */
+/* listens for so many ms: frames by type and subtype (32 + 32 counters), then: complete, checksum errors, strongest signal; beacons of `near`: how many, sum of strengths (first chain, all) */
+static uint32_t near[2];				/* address of the access point that some of the tests are about */
 static uint32_t heard[80], good[32], bad[32];		/* by rate: 0-15 OFDM, 16-31 CCK */
 static void stay(uint32_t us) { uint32_t from = cycles(); while (cycles() - from < us * 80) ; }		/* without touching a bus */
 static uint32_t listen(uint32_t ms)
@@ -41,6 +42,7 @@ static uint32_t listen(uint32_t ms)
 		heard[64] += r->attention >> 31;
 		if (r->attention & 1u << 30) heard[65]++; else heard[r->head[0] >> 2 & 0x3f]++;
 		if (strength != 0x80 && strength > heard[66]) heard[66] = strength;
+		if (r->head[0] == 0x80 && (*(uint32_t *)(r->head + 8) >> 16 | *(uint32_t *)(r->head + 12) << 16) == near[0]) { heard[67]++; heard[68] += strength; heard[69] += r->radio_start[4] & 0xff; }
 		receive_done();
 	}
 	return n;
@@ -212,7 +214,7 @@ static uint32_t hears(uint32_t low, uint32_t high, uint32_t rate, uint32_t power
  * One register with two values, in turns of 8 frames to the access point `near`, so that both see the same air. ab: attempts and acknowledged with the present value, the same with the
  * new one. The baseband is restarted for both alike.
  */
-static uint32_t near[2], ab[4];
+static uint32_t ab[4];
 extern struct tx_report report;
 static uint32_t compare(uint32_t address, uint32_t value, uint32_t rate, uint32_t power, uint32_t turns, uint32_t mask)
 {

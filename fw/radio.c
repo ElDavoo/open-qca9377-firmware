@@ -320,6 +320,17 @@ static void load_floor(int32_t dbm)
 	change(CONTROL, 0, LOAD);
 }
 /*
+ * The receiver counts from the noise floor. The original loads -109 dBm on 5 GHz and -110 on 2.4, and the host takes the result as dB over -95 dBm; so what we get with ours is too little. While
+ * searching there is no time to load one. Then the receiver has a floor of its own, with which the result is the original's on 2.4 GHz and 6 dB more on 5 GHz (medians of 10 networks). Of a wide
+ * frame it only counts 20 MHz.
+ */
+uint32_t radio_strength(uint32_t raw, uint32_t wide)
+{
+	uint32_t fast = high_band, loaded = (get(FLOOR) >> 20 & 0x1ff) == (NOISE & 0x1ff);
+	int32_t s = (int32_t)raw + (loaded ? NOISE + (fast ? 109 : 110) : fast ? -6 : 0) + 3 * (int32_t)wide;
+	return raw >= 0x80 || s < 1 ? 1 : s;
+}
+/*
  * How much a signal has to look like a frame before the receiver starts on it (names as in ath9k, whose "adaptive noise immunity" is the model: ISC licence, idea only): the power of the
  * cyclic prefix and the first step of the signal. Interference comes and goes within seconds, and while the receiver follows something that is none it is deaf, and nothing can be
  * sent. So the hardware counts the frames that turn out to be none, and the thresholds follow: up at once, down slowly. Level 2 is what the original has set in a quiet flat.

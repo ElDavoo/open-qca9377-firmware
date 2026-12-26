@@ -2,8 +2,14 @@
 /* Messages to and from the host. Received ones are handled in their buffer, one after the other; to send, take a buffer, fill it, send it. */
 #include "fw.h"
 #include "station.h"
-/* box 0: control messages, box 1: frames, 2 and 3: never seen anything there */
-enum { BOXES = 4, FRAMES = 1, RX = STATION_ROOM + 2, OTHER = 4, TX = 32, BLOCK = 256, BUNDLE = 15 };
+/*
+ * Box 1: frames, box 0: everything else; 2 and 3: never seen anything there. If the host has asked for it and we agree, 0 and 1 change places, only the messages of HTC itself stay in box 0.
+ * That one has 56 KB of addresses instead of 36, so 32 messages fit into one transfer instead of 20.
+ */
+uint32_t mbox_frames = 1;
+#define FRAMES mbox_frames
+enum { ACS_FLAGS = 0x4008c0, SWAP_WANTED = 1, SWAP_AGREED = 1 << 16 };
+enum { BOXES = 4, RX = STATION_ROOM + 2, OTHER = 4, TX = 32, BLOCK = 256, BUNDLE = 15 };
 static struct desc rx[BOXES][RX], tx[TX + 1];
 static uint8_t rx_buf[RX][BUF] ALIGNED, rx_other[OTHER + 2][BUF] ALIGNED, tx_buf[TX + 1][BUF] ALIGNED;
 static uint32_t rx_at[BOXES], rx_first, tx_head, tx_ready, tx_tail;		/* tail...ready: with the hardware, ready...head: waiting */
@@ -15,13 +21,14 @@ static uint32_t held, held_from;					/* the host sleeps: messages from this one 
 void mbox_hold(uint32_t on) { held = on; held_from = tx_head; mbox_run(); }
 struct { uint32_t n, w[4][4]; } mbox_wrong;
 
-static uint32_t count(uint32_t box) { return box == FRAMES ? RX : box ? 1 : OTHER; }
+static uint32_t count(uint32_t box) { return box == FRAMES ? RX : box < 2 ? OTHER : 1; }
 void mbox_init(void)
 {
+	if (get(ACS_FLAGS) & SWAP_WANTED) { mbox_frames = 0; put(ACS_FLAGS, get(ACS_FLAGS) | SWAP_AGREED); }
 	for (uint32_t b = 0; b < BOXES; b++) {
 		uint32_t n = count(b);
 		for (uint32_t i = 0; i < n; i++) {
-			rx[b][i].buf = b == FRAMES ? rx_buf[i] : rx_other[b ? OTHER + b - 2 : i];
+			rx[b][i].buf = b == FRAMES ? rx_buf[i] : rx_other[b > 1 ? OTHER + b - 2 : i];
 			rx[b][i].next = &rx[b][(i + 1) % n];
 			rx[b][i].ctl = DESC_ROOM(BUF - 256) | DESC_OWN;
 		}

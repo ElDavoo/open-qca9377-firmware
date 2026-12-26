@@ -457,7 +457,7 @@ static void clear_front(void)
 		if (f->number == OURS) { if (f->id) htt_report(f->id, f->done - 1); continue; }
 		station_counts.sent++; station_counts.unanswered += f->done == 3;
 		htt_sent(f->id, f->done - 1);
-		mbox_done(FRAME_BOX, f->number);
+		mbox_done(mbox_frames, f->number);
 	}
 }
 static void finished(struct waiting *w, uint32_t result)
@@ -809,7 +809,13 @@ static void take(void)
 	if (r->attention & DONE && r->radio_start[5] >> 24 == 8 && r->attention & 1) station_quality[!!(r->radio_start[6] & 0x80)][!!(r->attention & BAD)]++;
 	if (r->attention & BAD) station_bad.bad++; else station_bad.strength += r->radio_start[4] & 0xff;
 	if (!(r->attention & BAD) && r->attention & DONE) {
-		uint32_t len = r->packet_start[0] & LENGTH, kind = r->head[0] & KIND, strength = r->radio_start[4] & 0xff;
+		uint32_t len = r->packet_start[0] & LENGTH, kind = r->head[0] & KIND, strength;
+		static uint32_t last;				/* only the first frame of a bundle says how strong it is */
+		if (r->attention & 1) {
+			uint32_t format = r->radio_start[5] >> 24, sig = r->radio_start[5];
+			last = radio_strength(r->radio_start[4] & 0xff, format >= 12 ? (sig & 3) > 2 ? 2 : sig & 3 : format >= 8 ? sig >> 7 & 1 : 0);
+		}
+		strength = last;
 		uint8_t *f = r->data;
 		if (r->attention & 1) htt_rate(&r->radio_start[5]);		/* the first of a bundle */
 		station_counts.received++;

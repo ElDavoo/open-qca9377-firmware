@@ -143,7 +143,7 @@ void scan_run(void)
 		scan_counts.frames++;
 		if (r->attention & BAD || !(r->attention & DONE)) scan_counts.bad++;
 		else if ((type == BEACON || type == PROBE_ANSWER) && len > 36 + CHECKSUM && len <= sizeof r->data) {
-			(scan.o.flags & SCAN_OWN ? seek_frame : wmi_management)(r->data, len - CHECKSUM, radio_number(scan.channel[scan.at]), r->radio_start[4] & 0xff);
+			(scan.o.flags & SCAN_OWN ? seek_frame : wmi_management)(r->data, len - CHECKSUM, radio_number(scan.channel[scan.at]), radio_strength(r->radio_start[4] & 0xff, 0));
 			scan_counts.passed++;
 		}
 		receive_done();
