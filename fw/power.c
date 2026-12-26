@@ -9,7 +9,7 @@
 #include "wake.h"
 enum { CLOCK = 0x1054, AWAKE = 0, TOLD, ASLEEP, LISTENING };
 /* microseconds */
-enum { UNIT = 1024, LATE = 8000, GROUP_TIME = 50000, REST_OF_FRAMES = 3000, LEAST = 3000, LEAD = 3000, LEAD_MOST = 12000, SLACK = 1500, LONGEST = 320000, LOST = 2000000, AGAIN = 50000 };
+enum { UNIT = 1024, LATE = 8000, GROUP_TIME = 50000, REST_OF_FRAMES = 3000, LEAST = 3000, LEAD = 3000, LEAD_MOST = 12000, SLACK = 1500, LONGEST = 320000, LOST = 2000000, AGAIN = 50000, UNUSED = 100000 };
 enum { MISSED_MOST = 4, PASS_ON = 10, TIM = 5, LOAD = 11, MORE = 0x20 };
 struct saving { uint32_t wanted, inactive, state, active, until, next, interval, lead, missed, heard, group, tell, reported, woke, sum, kept, every; } saving = { .inactive = 100000, .lead = LEAD };
 struct { uint32_t beacons, missed, for_us, group, told, refused, lost, passed; } power_counts;
@@ -68,7 +68,12 @@ uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 uint32_t power_run(void)
 {
 	uint32_t alone, vdev = station_link(&alone);
-	if (vdev == NO_LINK) { saving.state = AWAKE; saving.heard = now(); return LONGEST_REST; }
+	if (vdev == NO_LINK) {
+		saving.state = AWAKE; saving.heard = now();
+		if (station_home() || scan_on()) return LONGEST_REST;
+		doze(UNUSED);						/* no network at all: the radio is only needed for searching */
+		return 0;
+	}
 	if (scan_on()) { saving.heard = saving.active = now(); saving.state = AWAKE; return 0; }
 	if (saving.tell) { saving.tell = 0; station_tell(0); }
 	if (now() - saving.heard > (wake_asleep() ? 3 * LOST : LOST) && !saving.reported) { saving.reported = 1; power_counts.lost++; wake_host(WAKE_NO_BEACONS, BECAUSE_NO_BEACONS); wmi_lost(vdev); }

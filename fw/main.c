@@ -48,9 +48,10 @@ __attribute__((section(".text.start"))) void start(void)
 		if (!station_quiet() || !mbox_quiet() || !mbox_idle() || scan_on()) last = get(CLOCK);
 		uint32_t quiet = get(CLOCK) - last, most = quiet || scan_on() ? power_run() : 0;
 		uint32_t ap = ap_wait();
-		uint32_t call = wake_run();
+		uint32_t call = wake_run(), search = seek_run();
 		if (most > ap) most = ap;
 		if (most > call) most = call;
+		if (most > search) most = search;
 		if (most && quiet > AWAKE) rest(most < LONGEST_REST ? most : LONGEST_REST);
 		rest_watch();
 		monitor_run();

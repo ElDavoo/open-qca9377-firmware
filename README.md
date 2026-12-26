@@ -25,13 +25,14 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
-| Power saving | the processor rests when there is nothing to do; with a connection the radio sleeps between the beacons, 84 to 92 % of the time when idle |
+| Power saving | the processor rests when there is nothing to do; with a connection the radio sleeps between the beacons, 84 to 92 % of the time when idle; without a network 99.9 % |
 | Tablet asleep (WoWLAN) | stays connected. The firmware answers questions for its addresses (ARP, IPv6) and new group keys by itself, and wakes it for frames that are only for it, or when the connection ends |
+| Scheduled searches (Android: PNO) | the firmware looks for known networks by itself, also while the tablet sleeps, and wakes it when one is there |
 | Access point gone | noticed after 2 s without a beacon |
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WDS (4-address frames), sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS, searching while the tablet sleeps; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WDS (4-address frames), sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
 

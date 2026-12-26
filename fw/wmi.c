@@ -7,8 +7,8 @@
 enum { EV_ROAM = 0xb001, NO_BEACONS = 2, INACTIVE = 3 };
 enum { EV_GONE = 0x6001, TAG_GONE = 43 };
 /* the host sleeps, see wake.c */
-enum { EV_WOKEN = 0x13001, EV_NEW_KEY = 0x19001, TAG_WOKEN = 49, TAG_NEW_KEY = 59 };
-enum { CMD_WAKE_PATTERN = 0x13001, CMD_WAKE_EVENTS = 0x13003, CMD_SLEEP, CMD_AWAKE, CMD_ADDRESSES = 0x17001, CMD_KEYS = 0x19001, KEYS_ON = 1 << 24, KEYS_OFF = 1 << 25, KEYS_STATUS = 1 << 26, ROUTER_PATTERN = 6, LISTEN = 4 };
+enum { EV_WOKEN = 0x13001, EV_NEW_KEY = 0x19001, EV_FOUND = 0x18001, TAG_WOKEN = 49, TAG_NEW_KEY = 59, TAG_FOUND = 191 };
+enum { CMD_WAKE_PATTERN = 0x13001, CMD_WAKE_EVENTS = 0x13003, CMD_SLEEP, CMD_AWAKE, CMD_ADDRESSES = 0x17001, CMD_KEYS = 0x19001, KEYS_ON = 1 << 24, KEYS_OFF = 1 << 25, KEYS_STATUS = 1 << 26, CMD_SEEK = 0x18001, SEEK_BEGINS = 2, ROUTER_PATTERN = 6, LISTEN = 4 };
 enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
 	CMD_BEACON = 0x7003, CMD_ANSWER = 0x7007, CMD_VDEV_DOWN = 0x5007, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
@@ -48,7 +48,7 @@ void wmi_ready(void)
 	part(TAG_REG_CAPS, 36);
 	u32(0); u32(0x210024); u32(0x833a); u32(63); u32(7); u32(2312); u32(2732); u32(4920); u32(6100);	/* from ... to, MHz: outside of it the driver switches the channels off */
 	part(TAG_ARRAY_U32, 128);			/* services, four bits in each word */
-	u32(1); zeros(2); u32(1 << (13 - 12)); u32(1 << (16 - 16) | 1 << (18 - 16)); zeros(27);	/* 0: we send the beacons, 13: the host may sleep, 16: answers for its addresses, 18: new keys */
+	u32(1); zeros(2); u32(1 << (13 - 12)); u32(1 << (16 - 16) | 1 << (17 - 16) | 1 << (18 - 16)); zeros(27);	/* 0: we send the beacons, 13: the host may sleep, 16: answers for its addresses, 17: searching by ourselves, 18: new keys */
 	part(TAG_ARRAY_STRUCT, 0);
 	finish();
 }
@@ -86,6 +86,14 @@ void wmi_lost(uint32_t vdev)
 	begin(EV_ROAM);
 	part(TAG_ROAM, 12);
 	u32(vdev); u32(NO_BEACONS); u32(0);
+	finish();
+}
+/* a search of ours has found one of the names */
+void wmi_found(uint32_t vdev)
+{
+	begin(EV_FOUND);
+	part(TAG_FOUND, 4);
+	u32(vdev);
 	finish();
 }
 /* a station does not answer any more */
@@ -153,6 +161,18 @@ static void addresses(const uint8_t *p, const uint8_t *end)
 		for (const uint8_t *last = a + n; a + 12 <= last && a + 4 + get16(a) <= last; a += 4 + get16(a)) if (a[4] & 1) wake_address(i == 1 ? 4 : 6, a + 8);
 	}
 }
+/* searching again and again: flags, vdev, cycles with the short period, time per channel active, passive, (requests at once, rest 2x, factor,) short and long period, names, channels, delay; address, mask; then the names and the channels */
+static void seek(const uint8_t *p, const uint8_t *end)
+{
+	const uint8_t *c = p + 4, *list, *channels;
+	uint32_t n, all;
+	struct seek_order o = { get32(c + 4), get32(c), get32(c + 12), get32(c + 16), get32(c + 36), get32(c + 40), get32(c + 8), get32(c + 52), get32(c + 44), get32(c + 48) };
+	if (!(o.flags & SEEK_BEGINS)) { seek_stop(); return; }
+	if (!(list = next(&p, end, TAG_ARRAY_STRUCT, &all)) || !(channels = next(&p, end, TAG_ARRAY_U32, &n))) return;
+	if (o.names > all / 76) o.names = all / 76;
+	if (o.channels > n / 4) o.channels = n / 4;
+	seek_start(&o, list, channels, c + 56, c + 64);
+}
 enum { RADAR = 1 << 10 };
 /* vdev, number of the request, beacon interval, DTIM, flags, name (length, 32 bytes), ...; then the channel: MHz, middle (2x), flags, power (lowest, highest, by law: half dBm), antenna gain by law (dB) */
 static void start_vdev(uint8_t *c, uint8_t *end, uint32_t again)
@@ -185,7 +205,8 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_START_SCAN: start_scan(m + 4, end); break;
 	case CMD_STOP_SCAN: scan_stop(); break;
 	case CMD_VDEV_CREATE: vdev_create(get32(c), get32(c + 4), c + 12); break;
-	case CMD_VDEV_DELETE: vdev_delete(get32(c)); break;
+	case CMD_SEEK: seek(m + 4, end); break;
+	case CMD_VDEV_DELETE: seek_stop(); vdev_delete(get32(c)); break;
 	case CMD_VDEV_START: case CMD_VDEV_RESTART: scan_stop(); start_vdev(c, end, cmd == CMD_VDEV_RESTART); break;
 	case CMD_CHANNELS: channels(m + 4, end); break;
 	case CMD_VDEV_STOP: scan_stop(); vdev_stop(get32(c)); answer(EV_STOPPED, TAG_STOPPED, get32(c), 0, 0, 0); break;

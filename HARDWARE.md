@@ -333,6 +333,9 @@ From the ping of another computer to the first answer it takes 250 to 330 ms (cl
 The group key handshake: message 1 is checked with the KCK (HMAC-SHA1 or AES-CMAC, by the version in the message), the new key is unwrapped with the KEK (RFC 3394). Message 2 has the same replay counter, no data and a check value of its own. If there is also a key for management
 frames (802.11w), Linux has to know it, and it is woken. The kernel's driver says that the closed firmware cannot do version 0, which WPA3 uses. Ours can, but we have no WPA3 network to try it.
 
+**Searching by itself** (`fw/seek.c`; service bit 17, Android: PNO). With the screen off and no network the host gives a list of names that it knows (`0x18001`: flags 2 = begin, 1 = end; how often: a short period for the first rounds, then a long one; per name whether it hides, and the least strength).
+We search on these channels again and again. The host only gets the beacons and answers of those that it knows, then the event `0x18001`. If it sleeps it is woken, reason 0. Without any network the radio sleeps between two searches, 99.9 % of the time.
+
 ## Being an access point
 
 `fw/ap.c` and the parts for stations in `fw/station.c`. Tried with a phone as client, WPA2, 2.4 and 5 GHz.

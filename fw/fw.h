@@ -48,13 +48,23 @@ void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32
 
 /* scan.c */
 struct scan_order { uint32_t id, request, vdev, passive, active, rest, most_rest, flags, names, elements, channels; uint8_t mac[6], mask[6]; };	/* times in ms, numbers of parts */
-enum { SCAN_LISTEN_ONLY = 1, SCAN_ASK_ALL = 2, SCAN_OTHER_ADDRESS = 0x1000 };
+enum { SCAN_LISTEN_ONLY = 1, SCAN_ASK_ALL = 2, SCAN_OTHER_ADDRESS = 0x1000, SCAN_OWN = 1 << 31 };	/* the last one: ours, the host does not hear of it */
 void scan_start(const struct scan_order *o, const uint8_t *channels, uint32_t count, const uint8_t *names, const uint8_t *elements);
 void scan_law(uint32_t at, uint32_t mhz, uint32_t flags, uint32_t dbm, uint32_t gain);		/* entry of the list of channels */
 void scan_stop(void);
 void scan_run(void);
 uint32_t scan_on(void);
 uint32_t scan_away(void);			/* not on the channel of the connection now */
+
+/* seek.c: searching again and again by itself */
+struct seek_order { uint32_t vdev, flags, active, passive, fast, slow, cycles, delay, names, channels; };	/* times in ms */
+enum { SEEK_LISTEN_ONLY = 1 << 8, SEEK_OTHER_ADDRESS = 1 << 10 };
+void seek_start(const struct seek_order *o, const uint8_t *list, const uint8_t *channels, const uint8_t *mac, const uint8_t *mask);
+void seek_stop(void);
+void seek_frame(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t strength);
+void seek_done(uint32_t complete);
+uint32_t seek_run(void);
+void wmi_found(uint32_t vdev);
 
 /* monitor.c: always at 0x414800 */
 void monitor_run(void);
