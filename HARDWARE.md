@@ -39,7 +39,22 @@ Contents: [the processor](#the-processor) · [memory map](#memory-map) · [start
 **Shared memory.** Nine blocks of 32 KB are seen either at the end of the program memory or at `0x450000`. The function `0x914d60` of the ROM gets the end of the program and gives what is left to the data (registers `0x824`, 6 bits, and
 `0x3a064`, 3 bits). A program that ends before `0x9f0000` can have all of them.
 
-Pins: `0x5000` state, `0x5004` set, `0x5008` clear, `0x5068 + 4n` setting. Pin 20 is constantly high with the original firmware; it does nothing for the reception, probably it is the line that wakes the tablet.
+**Pins** (0-31; the second set of registers is for 32-41):
+
+| | 0-31 | 32-41 |
+|---|---|---|
+| level that we set; to set, to clear bits | `0x5000`, `0x5004`, `0x5008` | `0x500c`, `0x5010`, `0x5014` |
+| driven by us; to set, to clear bits | `0x5018`, `0x501c`, `0x5020` | `0x5024`, `0x5028`, `0x502c` |
+| level that is there | `0x5030` | `0x5034` |
+| setting of pin n | `0x5068 + 4n`: bits 11-14 function, 5-6 resistor | |
+
+**`0xb0c` bit 20 holds all outputs as they were**, and it is on after a reset: a pin then changes in `0x5030`, but not outside. The closed firmware clears it at its start.
+
+| pin | |
+|---|---|
+| 10 | wakes the host: function 1, level low. Here it is connected to `gpa2-2` of the Exynos 7870 (`kmod/hostpin.c` shows its level at that end) |
+| 20 | a light in the closed firmware (function 10, level from `0xb3c` bit 0); constantly high there |
+| 4 | belongs to sharing the antenna with Bluetooth |
 
 Reading `0x198e4`-`0x19bfc` gives echoes, reading from `0xd5c0` on blocks the window of the host until the chip is switched off.
 
@@ -294,6 +309,29 @@ again. The original sends 20 frames in 3.5 ms.
 - Monitor mode: filter `0x189cbf` (bit 5: whoever it is for). The mask of our address stays all ones, so nothing is acknowledged that is not for us. Control frames are only in the part of the
   buffer for the header, with their length in the usual place.
 - `0x18084`: for how long others have reserved the channel (NAV).
+
+## While the host sleeps
+
+`fw/wake.c`. Linux calls it WoWLAN, here with the trigger "any": the connection stays while the tablet sleeps.
+
+**What the host says**, in this order: which events may wake it (`0x13003`: vdev, on, bits), a pattern of bytes (`0x13001`; always its own address, so: frames only for it), how often a router advertisement may do so (`0x13001` with kind 6, seconds at the end), every how
+many beacons to listen (`0x5008`, parameter 4), the keys of the login (`0x19001`, see below), its addresses (`0x17001`: two of IPv6, two of IPv4, more of IPv6), and at last `0x13004`: "I sleep now". The answer is the HTC message 6. *After it nothing may be sent*, so it has to
+wait until the host has fetched everything, also the credit for this last command: without it the host could never send the next one.
+
+**To wake it**, pin 10 goes down and up every millisecond until something comes from the host; that is `0x13005`, answered with the event `0x13001` (vdev, flag, reason, length). Then the frame that was the reason may follow. The numbers of events and reasons are in ath10k's `wmi.h`.
+From the ping of another computer to the first answer it takes 250 to 330 ms (closed firmware: 330 to 340), most of it is Linux waking up.
+
+| comes | what happens |
+|---|---|
+| ARP or IPv6 neighbour discovery for one of its addresses | answered by the firmware |
+| group key handshake | answered by the firmware (`fw/rekey.c`), the new key goes into the hardware. The host gets the replay counter when it asks (`0x19001` with bit 26, event `0x19001`) |
+| a frame only for it | wakes it |
+| end of the connection, change of the channel, no beacons for 6 s | wakes it |
+| router advertisement | wakes it, at most once a minute |
+| anything else for everybody | thrown away |
+
+The group key handshake: message 1 is checked with the KCK (HMAC-SHA1 or AES-CMAC, by the version in the message), the new key is unwrapped with the KEK (RFC 3394). Message 2 has the same replay counter, no data and a check value of its own. If there is also a key for management
+frames (802.11w), Linux has to know it, and it is woken. The kernel's driver says that the closed firmware cannot do version 0, which WPA3 uses. Ours can, but we have no WPA3 network to try it.
 
 ## Being an access point
 

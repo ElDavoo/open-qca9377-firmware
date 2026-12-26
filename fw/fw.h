@@ -18,6 +18,7 @@ enum { FRAME_BOX = 1 };
 void mbox_done(uint32_t box, uint32_t number);
 uint8_t *mbox_room(void);
 void mbox_send(uint32_t len);
+void mbox_hold(uint32_t on);				/* what is sent from now on waits until it is off again */
 
 /* htc.c: services of the host's driver, each with its own endpoint */
 enum { EP_CONTROL, EP_HTT, EP_WMI, EPS };
@@ -76,4 +77,6 @@ void doze(uint32_t us);			/* the radio too: only the timer and the host wake us 
 enum { LONGEST_REST = 10000 };
 void power_mode(uint32_t on), power_inactive(uint32_t ms), power_connected(void), power_active(void), power_frame(uint32_t group, uint32_t flags);
 uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid), power_run(void);
+void power_every(uint32_t beacons);
+uint32_t power_sleeps(void);
 #endif

@@ -6,15 +6,19 @@
  */
 #include "fw.h"
 #include "station.h"
+#include "wake.h"
 enum { CLOCK = 0x1054, AWAKE = 0, TOLD, ASLEEP, LISTENING };
 /* microseconds */
 enum { UNIT = 1024, LATE = 8000, GROUP_TIME = 50000, REST_OF_FRAMES = 3000, LEAST = 3000, LEAD = 3000, LEAD_MOST = 12000, SLACK = 1500, LONGEST = 320000, LOST = 2000000, AGAIN = 50000 };
 enum { MISSED_MOST = 4, PASS_ON = 10, TIM = 5, LOAD = 11, MORE = 0x20 };
-struct saving { uint32_t wanted, inactive, state, active, until, next, interval, lead, missed, heard, group, tell, reported, woke, sum, kept; } saving = { .inactive = 100000, .lead = LEAD };
+struct saving { uint32_t wanted, inactive, state, active, until, next, interval, lead, missed, heard, group, tell, reported, woke, sum, kept, every; } saving = { .inactive = 100000, .lead = LEAD };
 struct { uint32_t beacons, missed, for_us, group, told, refused, lost, passed; } power_counts;
 static uint32_t now(void) { return get(CLOCK); }
 static int32_t until(uint32_t t) { return t - now(); }
 
+/* while the host sleeps it is enough to listen to every second or third beacon that announces something for everybody */
+void power_every(uint32_t beacons) { saving.every = beacons; }
+uint32_t power_sleeps(void) { return saving.state != AWAKE; }
 void power_mode(uint32_t on) { saving.wanted = on; }
 void power_inactive(uint32_t ms) { saving.inactive = (ms < 20 ? 20 : ms > 10000 ? 10000 : ms) * 1000; }
 void power_connected(void) { saving.state = AWAKE; saving.active = saving.heard = now(); saving.interval = saving.reported = saving.missed = saving.tell = saving.sum = 0; saving.lead = LEAD; }
@@ -30,7 +34,7 @@ void power_frame(uint32_t group, uint32_t flags)
 /* a beacon of our access point, without the checksum. Result: whether the host should get it: if something has changed, and every tenth */
 uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 {
-	uint32_t t = now(), wait = 1, mine = 0, group = 0, sum = f[34] | f[35] << 8, dtim = 1;
+	uint32_t t = now(), wait = 1, period = 1, mine = 0, group = 0, sum = f[34] | f[35] << 8, dtim = 1;
 	uint64_t time;
 	__builtin_memcpy(&time, f + 24, 8);
 	saving.interval = (f[32] | f[33] << 8) * UNIT;
@@ -38,13 +42,14 @@ uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 	for (const uint8_t *e = f + 36, *end = f + len; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
 		if (*e == TIM && e[1] >= 4) {
 			uint32_t at = aid >> 3, first = e[4] & 0xfe;
-			wait = e[2] ? e[2] : e[3]; dtim = !e[2]; group = dtim && e[4] & 1;
+			period = e[3]; wait = e[2] ? e[2] : e[3]; dtim = !e[2]; group = dtim && e[4] & 1;
 			mine = at >= first && at - first + 3 < e[1] && e[5 + at - first] >> (aid & 7) & 1;
 		} else if (*e != LOAD) for (uint32_t i = 0; i < 2u + e[1]; i++) sum = (sum << 5 | sum >> 27) ^ e[i];
 	}
 	power_counts.beacons++;
 	saving.heard = t; saving.missed = 0;
 	if (!wait || wait * saving.interval > LONGEST) wait = 1;
+	else while (period && wake_asleep() && wait + period <= saving.every && (wait + period) * saving.interval <= LONGEST) wait += period;
 	saving.next = t - (uint32_t)(time % saving.interval) + wait * saving.interval;
 	if (saving.state == LISTENING) {
 		if (t - saving.woke > SLACK + 1000) { if (saving.lead > SLACK / 2) saving.lead -= 100; } else if (t - saving.woke < SLACK && saving.lead < LEAD_MOST) saving.lead += 300;
@@ -66,7 +71,7 @@ uint32_t power_run(void)
 	if (vdev == NO_LINK) { saving.state = AWAKE; saving.heard = now(); return LONGEST_REST; }
 	if (scan_on()) { saving.heard = saving.active = now(); saving.state = AWAKE; return 0; }
 	if (saving.tell) { saving.tell = 0; station_tell(0); }
-	if (now() - saving.heard > LOST && !saving.reported) { saving.reported = 1; power_counts.lost++; wmi_lost(vdev); }
+	if (now() - saving.heard > (wake_asleep() ? 3 * LOST : LOST) && !saving.reported) { saving.reported = 1; power_counts.lost++; wake_host(WAKE_NO_BEACONS, BECAUSE_NO_BEACONS); wmi_lost(vdev); }
 	if (!alone) { if (saving.state != AWAKE) { saving.state = AWAKE; station_tell(0); } return LONGEST_REST; }		/* an access point has to be there all the time */
 	switch (saving.state) {
 	case AWAKE:

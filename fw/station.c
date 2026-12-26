@@ -12,6 +12,7 @@
 #include "ccmp.h"
 #include "station.h"
 #include "ap.h"
+#include "wake.h"
 enum { VDEVS = 4, PEERS = 18, GROUP_KEYS = 4, NO_QOS = 16 };
 enum { FILTER = 0x18021f, CLOCK = 0x1054, LENGTH = 0x3fff, CHECKSUM = 4, BAD = 1u << 30, DONE = 1u << 31 };	/* frames for us and all, control, beacons */
 enum { OTHERS = 16, AP_FILTER = 0x184297, OWN = 0x18000, IS_AP = 1 << 16, SEARCHES = 0x40, GIVE_ME = 0xa4 };	/* the filter for an access point: also requests to search, and those of sleeping stations */
@@ -183,6 +184,7 @@ static uint32_t asleep(uint32_t on)
 	for (uint32_t i = 0; i < 3 && !ok; i++) transmit(f, sizeof f, v->mhz < 3000 ? RATE_1M : RATE_6M, &ok);
 	return 1 + ok;
 }
+void station_keep(void) { asleep(power_sleeps()); }
 uint32_t station_tell(uint32_t sleeping) { return asleep(sleeping) == 2; }
 uint32_t station_link(uint32_t *alone)
 {
@@ -562,6 +564,15 @@ uint32_t station_own(uint32_t vdev, uint8_t *f, uint32_t len, uint8_t *busy)
 	count++;
 	return 1;
 }
+uint32_t station_say(uint32_t vdev, const uint8_t *to, uint8_t *f, uint32_t len, uint8_t *busy)
+{
+	if (vdev >= VDEVS) return 0;
+	f[0] = DATA; f[1] = TO_AP;
+	copy(f + 4, vdevs[vdev].bssid, 6); copy(f + 10, vdevs[vdev].mac, 6); copy(f + 16, to, 6);
+	if (station_send(vdev, f, len, 0, 0, 0, OURS)) return 0;
+	*busy = 1; behind(count - 1)->flag = busy;
+	return 1;
+}
 /* to one that asked for a frame although there is none: an empty one, or it would wait for it */
 static void tell_nothing(struct peer *p)
 {
@@ -726,8 +737,9 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 		for (uint32_t i = head; i--;) f[i + CCMP_HEADER] = f[i];			/* the host wants the frame without the header of the encryption */
 		f += CCMP_HEADER;
 	} else if (p->pair.on && !(len >= head + 8 && f[head + 6] == 0x88 && f[head + 7] == 0x8e)) return;	/* unencrypted only for logging in */
-	station_counts.to_host++;
 	if (vdevs[p->vdev].type == TYPE_STATION) power_frame(many, f_flags);
+	if (wake_asleep() && !wake_data(p->vdev, f, head, len)) return;
+	station_counts.to_host++;
 	uint32_t from = get(CLOCK);
 	htt_deliver(p - peers + 1, f, len, strength, tid, pn);
 	station_times.deliver += get(CLOCK) - from; station_times.delivered++;
@@ -763,7 +775,8 @@ static void take(void)
 			else if (f[1] & PROTECTED && f[0] != 0xb0 && !++station_counts.shown) ;
 			else if (bundles_action(p, f, len)) ;
 			else if (f[0] != BEACON || (v ? same(f + 16, v->bssid) && power_beacon(f, len, v->number) : !ap_on() || others++ % OTHERS == 0)) {	/* an access point has to know about others, but not every time */
-deliver:			station_counts.management++; wmi_management(f, len, radio_number(any->mhz), strength);
+deliver:			if (wake_asleep() && !wake_management(0, f, len)) goto next;
+				station_counts.management++; wmi_management(f, len, radio_number(any->mhz), strength);
 			}
 		} else if (kind == DATA) data_frame(r, f, len - CHECKSUM, strength);
 	}

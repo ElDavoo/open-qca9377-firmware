@@ -11,6 +11,8 @@ static uint16_t tx_len[TX + 1];
 static uint8_t rx_done[RX];						/* frames: finished, but an older one is not */
 uint32_t mbox_bundles;							/* the host understands them */
 uint32_t mbox_full;
+static uint32_t held, held_from;					/* the host sleeps: messages from this one on stay here */
+void mbox_hold(uint32_t on) { held = on; held_from = tx_head; mbox_run(); }
 struct { uint32_t n, w[4][4]; } mbox_wrong;
 
 static uint32_t count(uint32_t box) { return box == FRAMES ? RX : box ? 1 : OTHER; }
@@ -69,11 +71,11 @@ void mbox_run(void)
 	uint32_t n, most, i;
 	barrier();
 	while (tx_tail != tx_ready && !(tx[tx_tail].ctl & DESC_OWN)) tx_tail = (tx_tail + 1) % (TX + 1);
-	if (tx_tail != tx_ready || tx_ready == tx_head) return;
+	if (tx_tail != tx_ready || tx_ready == tx_head || (held && tx_ready == held_from)) return;
 	most = tx_len[tx_ready];
 	/* the driver gives all messages of a bundle to the endpoint of the first one (first byte). Those of endpoint 0 go alone: it only looks at the first whether there is more than credits */
 	uint32_t ep = *(uint8_t *)tx[tx_ready].buf;
-	for (n = 1; mbox_bundles && n <= BUNDLE; n++) { i = (tx_ready + n) % (TX + 1); if (i == tx_head || tx_len[i] > most || !ep || *(uint8_t *)tx[i].buf != ep) break; }
+	for (n = 1; mbox_bundles && n <= BUNDLE; n++) { i = (tx_ready + n) % (TX + 1); if (i == tx_head || (held && i == held_from) || tx_len[i] > most || !ep || *(uint8_t *)tx[i].buf != ep) break; }
 	((uint8_t *)tx[tx_ready].buf)[1] |= (n - 1) << 4;
 	for (i = n; i--;) tx[(tx_ready + i) % (TX + 1)].ctl = DESC_OWN | DESC_END | most;
 	barrier();

@@ -33,6 +33,9 @@ uint32_t station_link(uint32_t *alone);		/* the vdev that is connected to an acc
 void station_waiting(uint32_t vdev, uint8_t *map, uint32_t *group);
 void station_release_group(uint32_t vdev);
 uint32_t station_own(uint32_t vdev, uint8_t *frame, uint32_t len, uint8_t *busy);
+uint32_t station_say(uint32_t vdev, const uint8_t *to, uint8_t *frame, uint32_t len, uint8_t *busy);	/* a frame with data of our own to the access point, for `to`; 24 bytes of room
+						   for the header, and 8 more on both sides. Result 0: not taken */
+void station_keep(void);			/* an empty frame: we are still there */
 uint32_t station_tell(uint32_t sleeping);	/* tells the access point. Result 1: it has answered */
 uint32_t station_home(void);			/* MHz, 0: none */
 #endif
