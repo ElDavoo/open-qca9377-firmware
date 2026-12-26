@@ -2,10 +2,12 @@
 /* WMI, commands of the host and our events: u32 number, then tagged parts: u16 length, u16 tag, contents */
 #include "fw.h"
 #include "station.h"
+#include "ap.h"
 enum { EV_ROAM = 0xb001, NO_BEACONS = 2, INACTIVE = 3 };
+enum { EV_GONE = 0x6001, TAG_GONE = 43 };
 enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
-	CMD_VDEV_DOWN, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
+	CMD_BEACON = 0x7003, CMD_ANSWER = 0x7007, CMD_VDEV_DOWN = 0x5007, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
 enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_ARRAY_FIXED = 19, TAG_CHANNEL_INFO = 38, TAG_CHANNEL = 80, TAG_SERVICES_TOO = 559, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36,
 	TAG_ROAM = 48, TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
@@ -42,7 +44,7 @@ void wmi_ready(void)
 	part(TAG_REG_CAPS, 36);
 	u32(0); u32(0x210024); u32(0x833a); u32(63); u32(7); u32(2312); u32(2732); u32(4920); u32(6100);	/* from ... to, MHz: outside of it the driver switches the channels off */
 	part(TAG_ARRAY_U32, 128);			/* services, four bits in each word */
-	zeros(32);
+	u32(1); zeros(31);					/* 0: we send the beacons */
 	part(TAG_ARRAY_STRUCT, 0);
 	finish();
 }
@@ -74,7 +76,7 @@ void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32
 	for (uint32_t i = 0; i < len; i += 4) u32(get32(frame + i));
 	finish();
 }
-/* the busy time of a channel, in cycles of a clock with 88 MHz; the driver takes the difference between begin and end */
+/* no beacons of the access point any more */
 void wmi_lost(uint32_t vdev)
 {
 	begin(EV_ROAM);
@@ -82,6 +84,15 @@ void wmi_lost(uint32_t vdev)
 	u32(vdev); u32(NO_BEACONS); u32(0);
 	finish();
 }
+/* a station does not answer any more */
+void wmi_gone(const uint8_t *mac)
+{
+	begin(EV_GONE);
+	part(TAG_GONE, 8);
+	u32(get32(mac)); u32(get16(mac + 4));
+	finish();
+}
+/* the busy time of a channel, in cycles of a clock with 88 MHz; the driver takes the difference between begin and end */
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles)
 {
 	begin(EV_CHANNEL_INFO);
@@ -127,12 +138,15 @@ static void answer(uint32_t event, uint32_t tag, uint32_t a, uint32_t b, uint32_
 	u32(a); u32(b); u32(c); u32(d);
 	finish();
 }
-/* vdev, number of the request, beacon interval, ...; then the channel: MHz, middle (2x), flags, power (lowest, highest, by law: half dBm), antenna gain by law (dB) */
+enum { RADAR = 1 << 10 };
+/* vdev, number of the request, beacon interval, DTIM, flags, name (length, 32 bytes), ...; then the channel: MHz, middle (2x), flags, power (lowest, highest, by law: half dBm), antenna gain by law (dB) */
 static void start_vdev(uint8_t *c, uint8_t *end, uint32_t again)
 {
 	uint8_t *ch = c + get16(c - 4) + 4;
 	uint32_t failed = 1;
-	if (ch + 24 <= end) failed = vdev_start(get32(c), get32(ch), get32(ch + 4), ch[12] & 0x3f, ch[18] / 2, ch[20]);
+	/* no access point where radar has to be avoided: we cannot recognize it yet */
+	if (ch + 24 <= end && !(vdev_is_ap(get32(c)) && get32(ch + 12) & RADAR)) failed = vdev_start(get32(c), get32(ch), get32(ch + 4), ch[12] & 0x3f, ch[18] / 2, ch[20]);
+	if (!failed && vdev_is_ap(get32(c))) ap_network(get32(c), get32(c + 8), get32(c + 12), get32(c + 16), c + 24, get32(c + 20));
 	answer(EV_STARTED, TAG_STARTED, get32(c), get32(c + 4), again, failed);
 }
 /* vdev, address (8 bytes), number, flags (1: for all), kind, counters (56 bytes), length, ...; then the key */
@@ -163,6 +177,16 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_VDEV_UP: vdev_up(get32(c), get32(c + 4), c + 8); break;
 	case CMD_VDEV_DOWN: vdev_down(get32(c)); break;
 	case CMD_KEY: install_key(c, end); break;
+	case CMD_VDEV_PARAM: { uint32_t what = get32(c + 4); if (what == VDEV_SLOW || what == VDEV_ALL || what == VDEV_GROUP) vdev_rate(get32(c), what, get32(c + 8)); break; }
+	case CMD_BEACON: case CMD_ANSWER: {				/* vdev, (where the TIM element is,) length; an empty part; the frame */
+		const uint8_t *p = m + 4, *f;
+		uint32_t n, tim = cmd == CMD_BEACON ? get32(c + 4) : 0, bytes = get32(c + (cmd == CMD_BEACON ? 8 : 4));
+		next(&p, end, TAG_ARRAY_BYTES, &n);
+		if (!n) { f = next(&p, end, TAG_ARRAY_BYTES, &n); } else f = p + 4;
+		if (!f || bytes > n) break;
+		if (cmd == CMD_BEACON) ap_beacon(get32(c), f, bytes, tim); else ap_answer(get32(c), f, bytes);
+		break;
+	}
 	case CMD_HANG: if (get32(c) == STAND_STILL) for (;;) ; rest_crash(get32(c)); break;		/* to test what the host does then */
 	case CMD_POWER_MODE: power_mode(get32(c + 4)); break;
 	case CMD_POWER_PARAM: if (get32(c + 4) == INACTIVE) power_inactive(get32(c + 8)); break;
@@ -172,7 +196,7 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_PEER_ASSOC: {
 		uint32_t most = 7;					/* two bits for each stream: up to MCS7, 8, 9, 3: none */
 		for (uint8_t *t = m + 4; t + 4 <= end; t += 4 + get16(t)) if (get16(t + 2) == TAG_VHT_RATES && t + 12 <= end) most = 7 + (get32(t + 8) & 3);
-		peer_assoc(get32(c + 8), c, get32(c + 20), most > 9 ? 7 : most); break;
+		peer_assoc(get32(c + 8), c, get32(c + 16), get32(c + 20), most > 9 ? 7 : most); break;
 	}
 	case CMD_SUSPEND: scan_stop(); station_leave(); htc_suspended(); break;
 	case CMD_ECHO: answer(EV_ECHO, TAG_ECHO, get32(c), 0, 0, 0); break;

@@ -81,7 +81,7 @@ static uint32_t leave(void)
 	for (i = 0; i < laws && law[i].mhz != mhz; i++) ;
 	radio_allowed(i < laws ? law[i].dbm : 0, i < laws ? law[i].gain : 0);
 	if (!radio_tune(mhz)) return 0;
-	radio_address(scan.mac, (const uint8_t *)"\0\0\0\0\0", 0);
+	radio_address(scan.mac, (const uint8_t *)"\0\0\0\0\0", 0, (const uint8_t *)"\377\377\377\377\377\377");
 	if (!receive_start(FILTER)) return 0;
 	transmit_start();
 	if (get(CLOCK) - from > scan_counts.tuning) scan_counts.tuning = get(CLOCK) - from;

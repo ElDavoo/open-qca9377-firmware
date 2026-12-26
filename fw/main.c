@@ -4,6 +4,7 @@
 #include "fw.h"
 #include "radio.h"
 #include "station.h"
+#include "ap.h"
 enum { CLOCK = 0x1054, AWAKE = 500 };	/* the processor rests after so many microseconds without anything to do */
 void rom_pool(uint32_t, uint32_t, uint32_t);
 const uint32_t *radio_values[2];
@@ -33,7 +34,7 @@ __attribute__((section(".text.start"))) void start(void)
 	rom_memory((uint32_t)text_end);
 	rom_memset(bss_start, 0, bss_end - bss_start);
 	notes.magic = 0x600dc0de;
-	rom_pool(0x458000, 0x40000, 0);		/* up to the end of the memory, 0x498000: that is what there is if the program ends before 0x9f0000 */
+	rom_pool(0x468000, 0x30000, 0);		/* up to the end of the memory, 0x498000: that is what there is if the program ends before 0x9f0000 */
 	__asm__ volatile("mov %0, a1" : "=a"(notes.stack));
 	notes.radio = radio_init();
 	/* asks the driver to count credits for data frames; it looks here when it connects (hi_acs_flags in ath10k's targaddrs.h) */
@@ -44,12 +45,15 @@ __attribute__((section(".text.start"))) void start(void)
 	for (uint32_t last = get(CLOCK);;) {
 		if (!station_quiet() || !mbox_quiet() || !mbox_idle() || scan_on()) last = get(CLOCK);
 		uint32_t quiet = get(CLOCK) - last, most = quiet || scan_on() ? power_run() : 0;
+		uint32_t ap = ap_wait();
+		if (most > ap) most = ap;
 		if (most && quiet > AWAKE) rest(most < LONGEST_REST ? most : LONGEST_REST);
 		rest_watch();
 		monitor_run();
 		mbox_run();
 		htt_run();
 		scan_run();
+		ap_run();
 		if (!scan_away()) { station_run(); if (station_home()) radio_adapt(); }
 		temperature();
 		for (uint32_t box = 0; box < 4; box++) {

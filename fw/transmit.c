@@ -6,6 +6,7 @@
 #include "hw.h"
 enum { QUEUE = 5, QUEUE_START = 0x10800, QUEUE_BUSY = 0x10840, QUEUE_STOP = 0x10880, QUEUE_MODE = 0x109c0, QUEUE_MASK = 0x11000, QUEUE_ACCESS = 0x11040, QUEUE_RETRY = 0x11080, QUEUE_PAUSE = 0x11100,
 	ANSWER_POWER = 0x180e8, CLOCK = 0x1054 };
+enum { BEACONS = 9, BEACON_MODE = 0x18a2, BEACON_ACCESS = 1 << 20, BEACON_PAUSE = 0x03250000, BEACON_HOW = 0xc10060, WITH_TIME = 0x1000040 };
 struct tx descriptor __attribute__((aligned(256)));		/* to their size: see struct desc in hw.h */
 struct tx_report report __attribute__((aligned(128)));
 static struct tx_part part[TX_MOST];
@@ -101,8 +102,9 @@ void transmit_begin(const void *frame, uint32_t len, const struct tx_plan *plan,
 	uint32_t number = d->queue & 0xfff;
 	put_part(0, f, len, secret ? 0x0413 : 0x0c03, secret ? 0x00040000 | number : 0x00100000);
 	d->frames[0] = d->frames_too[0] = 1; d->packet[0] = number;
-	d->power = (power ? power : radio_power(plan->rate[0])) << 26 | (f[4] & 1 ? 1 << 16 : 1 << 5);
+	d->power = (power ? power : radio_power(plan->rate[0])) << 26 | (f[4] & 1 ? (f[0] & 0xc) == 8 ? 0x10060 : 1 << 16 : 1 << 5);
 	d->type = (uint32_t)(f[0] | f[1] << 8) << 16 | 0x8000;
+	if (f[0] == 0x50) { d->power |= WITH_TIME; d->type = 0x8000; }			/* answer to a search: the hardware fills in the time */
 	d->key = 0xffff0000;
 	if (secret) hide(d, f, secret);
 	len += secret ? TX_SECRET_ADDS + 8 : 4;		/* with the checksum; 4 more if encrypted, as the original does it */
@@ -169,4 +171,44 @@ uint32_t transmit(const void *frame, uint32_t len, uint32_t rate, uint32_t *ackn
 	uint32_t s = transmit_with(frame, len, rate, radio_power(rate));
 	*acknowledged = s && report.w0[16] >> 31;
 	return s >> 24 & 0xf;
+}
+/*
+ * The queue for beacons is number 9 as in ath9k, and so are the bits of its mode: it opens at the time of the second timer (2), is for beacons (0x80), and does not wait for a random time. The
+ * hardware fills in the time.
+ */
+static struct tx beacon_descriptor __attribute__((aligned(256)));
+static struct tx_report beacon_report __attribute__((aligned(128)));
+static struct tx_part beacon_part;
+static struct tx_piece beacon_piece;
+static uint32_t beacon_given;
+void transmit_beacon_start(void)
+{
+	put(QUEUE_MASK + 4 * BEACONS, 1 << BEACONS); put(QUEUE_ACCESS + 4 * BEACONS, BEACON_ACCESS); put(QUEUE_PAUSE + 4 * BEACONS, BEACON_PAUSE);
+	put(QUEUE_RETRY + 4 * BEACONS, 0x8200a); put(QUEUE_MODE + 4 * BEACONS, BEACON_MODE);
+	beacon_given = 0;
+}
+void transmit_beacon_stop(void)
+{
+	uint32_t from = get(CLOCK);
+	put(QUEUE_STOP, 1 << BEACONS);
+	while (get(QUEUE_BUSY) >> BEACONS & 1 && get(CLOCK) - from < 2000) ;
+	put(QUEUE_STOP, 0);
+	beacon_given = 0;
+}
+uint32_t transmit_beacon_done(void) { barrier(); return !beacon_given || beacon_report.status >> 31; }
+void transmit_beacon(const uint8_t *f, uint32_t len, uint32_t rate)
+{
+	struct tx *d = &beacon_descriptor;
+	uint32_t symbols, time = airtime(rate, WIDTH_20, len + 4, &symbols);
+	rom_memset(d, 0, sizeof *d); rom_memset(&beacon_report, 0, sizeof beacon_report);
+	beacon_piece = (struct tx_piece){ (uint32_t)f, len, 0, 0 }; beacon_part = (struct tx_part){ (uint32_t)&beacon_piece, 0, 0x0c03 << 16 | len, 0x00100000, 0 };
+	d->report = (uint32_t)&beacon_report; d->w54 = 1u << 31; d->w55 = 8; d->list = (uint32_t)&beacon_part; d->key_record = (uint32_t)open_key;
+	d->queue = BEACONS << 12 | f[22] >> 4 | f[23] << 4; d->packet[0] = d->queue & 0xfff; d->frames[0] = d->frames_too[0] = 1;
+	d->w16 = ~0u; d->w18 = d->w19 = 0x10000000; d->key = 0xffff0000;
+	d->power = radio_power(rate) << 26 | BEACON_HOW; d->type = 0x80 << 16 | 0x8000;
+	d->tries = 1 << 24 | 1 << 16;
+	d->series[0][0] = (struct tx_rate){ radio_power(rate) << 20 | 1 << 16 | time, rate << 24, symbols << 20 | (len + 4), 1 << 16 | !(rate & 0x40) };
+	barrier();
+	beacon_given = 1;
+	put(QUEUE_START + 4 * BEACONS, (uint32_t)d);
 }

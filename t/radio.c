@@ -105,7 +105,7 @@ static uint32_t ask(uint32_t n, uint32_t rate, uint32_t power)
 	f[0] = 0x40;
 	for (uint32_t i = 0; i < 6; i++) { f[4 + i] = f[16 + i] = 0xff; f[10 + i] = me[i]; }
 	for (uint32_t i = 0; i < sizeof tail; i++) f[24 + i] = tail[i];
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	for (uint32_t i = 0; i < n; i++) {
 		f[22] = i << 4; f[23] = i >> 4;
 		uint32_t s = transmit_with(f, 24 + sizeof tail, rate, power), from = get(0x1054);
@@ -134,7 +134,7 @@ static uint32_t beacon(uint32_t ms, uint32_t rate, uint32_t channel, uint32_t po
 	for (uint32_t i = 0; i < 6; i++) { f[4 + i] = 0xff; f[10 + i] = f[16 + i] = me[i]; }
 	for (uint32_t i = 0; i < sizeof tail; i++) f[32 + i] = tail[i];
 	f[32 + sizeof tail - 1] = channel;
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	while (get(0x1054) - from < ms * 1000) {
 		uint32_t start = get(0x1054);
 		for (uint32_t i = 0; i < 8; i++) {
@@ -159,7 +159,7 @@ static uint32_t ack(uint32_t low, uint32_t high, uint32_t rate, uint32_t power, 
 	f[0] = len > 24 ? 0x08 : 0x48; f[1] = len > 24;
 	*(uint32_t *)(f + 4) = low; f[8] = high; f[9] = high >> 8;
 	for (uint32_t i = 0; i < 6; i++) { f[10 + i] = me[i]; f[16 + i] = f[4 + i]; }
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	put(0x11080 + 4 * 5, 0x82001);
 	for (uint32_t i = 0; i < 8; i++) acked[i] = 0;
 	for (uint32_t i = 0; i < n; i++) {
@@ -191,7 +191,7 @@ static uint32_t hears(uint32_t low, uint32_t high, uint32_t rate, uint32_t power
 	f[0] = 0x40; *(uint32_t *)(f + 16) = low; f[20] = high; f[21] = high >> 8;
 	for (uint32_t i = 0; i < 6; i++) { f[4 + i] = 0xff; f[10 + i] = me[i]; }
 	for (uint32_t i = 0; i < sizeof tail; i++) f[24 + i] = tail[i];
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	for (uint32_t i = 0; i < n; i++) {
 		uint32_t got = 0;
 		f[22] = i << 4; f[23] = i >> 4;
@@ -222,7 +222,7 @@ static uint32_t compare(uint32_t address, uint32_t value, uint32_t rate, uint32_
 	f[0] = 0x08; f[1] = 1;
 	*(uint32_t *)(f + 4) = near[0]; f[8] = near[1]; f[9] = near[1] >> 8;
 	for (uint32_t i = 0; i < 6; i++) { f[10 + i] = me[i]; f[16 + i] = f[4 + i]; }
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	value = (old & ~mask) | (value & mask);
 	for (uint32_t i = 0; i < 2 * turns; i++) {
 		uint32_t second = (i ^ i >> 1) & 1;
@@ -248,7 +248,7 @@ static uint32_t series(uint32_t rate0, uint32_t tries0, uint32_t rate1, uint32_t
 	p.rate[0] = rate0; p.tries[0] = tries0; p.rate[1] = rate1; p.tries[1] = tries1;
 	rom_memset(f, 0, sizeof f); f[0] = 8; f[1] = 1; f[4] = 2; f[9] = 0x77;
 	for (uint32_t i = 0; i < 6; i++) { f[10 + i] = me[i]; f[16 + i] = f[4 + i]; }
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	transmit_begin(f, sizeof f, &p, 8, 0);
 	while (!(n = transmit_done(&ok))) ;
 	return n - 1;
@@ -262,7 +262,7 @@ static uint32_t rhythm(uint32_t rate, uint32_t power, uint32_t n, uint32_t pause
 	rom_memset(f, 0, sizeof f);
 	f[0] = 0x08; f[1] = 1; *(uint32_t *)(f + 4) = near[0]; f[8] = near[1]; f[9] = near[1] >> 8;
 	for (uint32_t i = 0; i < 6; i++) { f[10 + i] = me[i]; f[16 + i] = f[4 + i]; }
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	for (uint32_t i = 0; have + 8 <= n && get(0x1054) - start < 4000000; i++) {
 		f[22] = i << 4; f[23] = i >> 4;
 		uint32_t tries = transmit_with(f, sizeof f, rate, power) >> 24 & 0xf, ok = report.w0[16] >> 31;
@@ -282,7 +282,7 @@ static uint32_t beside(uint32_t rate, uint32_t power, uint32_t frames, uint32_t 
 	rom_memset(f, 0, sizeof f);
 	f[0] = 0x08; f[1] = 1; *(uint32_t *)(f + 4) = near[0]; f[8] = near[1]; f[9] = near[1] >> 8;
 	for (uint32_t i = 0; i < 6; i++) { f[10 + i] = me[i]; f[16 + i] = f[4 + i]; }
-	radio_address(me, me, 0); transmit_start();
+	radio_address(me, me, 0, (const uint8_t *)"\377\377\377\377\377\377"); transmit_start();
 	put(0x1803c, filter); if (filter & 0x100) put(0x1810c, ~0u);
 	for (uint32_t i = 0; i < frames && n < 570; i++) {
 		struct rx *r;

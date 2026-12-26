@@ -34,11 +34,14 @@ void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on);
 void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number);
 void htt_secret(uint32_t peer, uint32_t on);
 void htt_sent(uint32_t id, uint32_t result);
+enum { HTT_REPORT = 1 << 16 };
+void htt_report(uint32_t id, uint32_t result);		/* only tells the host, without a place */
 void wmi_ready(void);
 void wmi_receive(uint8_t *m, uint32_t len);
 
 void wmi_scan_event(uint32_t event, uint32_t reason, uint32_t mhz, uint32_t request, uint32_t id, uint32_t vdev);
 void wmi_lost(uint32_t vdev);			/* no beacons any more */
+void wmi_gone(const uint8_t *mac);
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles);
 void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t snr);	/* passes a received management frame on */
 

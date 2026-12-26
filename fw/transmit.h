@@ -55,6 +55,10 @@ uint32_t transmit_arrived(uint32_t number);			/* after a bundle: did the frame w
 uint32_t transmit_carried(uint32_t attempt, uint32_t n);	/* after a bundle: so many of the n frames were on the air; narrower than planned means fewer */
 uint32_t transmit_done(uint32_t *acknowledged);			/* 0: still at it; else attempts + 1 */
 uint32_t transmit_with(const void *frame, uint32_t len, uint32_t rate, uint32_t power);	/* for the lab, waits: half dB; the status, 0: never finished */
+/* Beacons have their own queue, which the hardware opens when the time has come (timers: ap.c) */
+void transmit_beacon_start(void), transmit_beacon_stop(void);
+void transmit_beacon(const uint8_t *frame, uint32_t len, uint32_t rate);
+uint32_t transmit_beacon_done(void);
 uint32_t bits_per_symbol(uint32_t rate, uint32_t width);		/* HT and VHT, one stream; 0: does not exist */
 uint32_t airtime(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbols);
 #endif

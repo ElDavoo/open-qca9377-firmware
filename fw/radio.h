@@ -14,13 +14,14 @@ uint32_t radio_power_wide(uint32_t rate, uint32_t width);
 uint32_t radio_power(uint32_t rate);			/* half dBm; 0: must not send */
 void radio_adapt(void);					/* again and again while receiving: thresholds against interference */
 uint32_t radio_number(uint32_t mhz);			/* of the channel */
-void radio_address(const uint8_t *own, const uint8_t *network, uint32_t number);
+void radio_address(const uint8_t *own, const uint8_t *network, uint32_t number, const uint8_t *mask);
 void radio_temperature(void);			/* every 2 seconds: corrects the transmit power */
 uint32_t carrier_leak(void);
 int radio_init(void);					/* 1: works */
 uint32_t radio_channel(uint32_t freq);
 /* mode as the host gives it: 1 11g, 5 HT with 20, 7 with 40 MHz; 0 11a, 4, 6, 8-10 the same and VHT at 5 GHz. middle: of the whole width */
 uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode);
+uint32_t radio_mode_mhz(uint32_t mode);
 extern uint32_t radio_width;		/* 20, 40, 80 */
 uint32_t radio_tune(uint32_t freq);	/* MHz; ready to receive afterwards */
 uint32_t radio_calibrate(uint32_t what, uint32_t only);

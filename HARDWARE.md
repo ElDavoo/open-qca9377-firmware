@@ -248,6 +248,9 @@ The **key record** has 14 words and lies anywhere in memory: `{ 6 << 16, receive
 **Sending.** The frame in memory has a header of 24 bytes, no field for the traffic class, no room for anything. Its "protected" bit has to be set already, or the other side cannot decrypt it.
 The hardware inserts the traffic class (2 bytes), the CCMP header (8) and appends the check value (8). The length in the list of parts counts all that, but not the checksum.
 
+**Management frames** (802.11w, PMF; needed for WPA3): bits 8-15 of `0x18344` are the first byte of the nonce for them (`MGMT_QOS` in ath9k). The standard wants `0x10`, after a reset it is `0x0f`: the hardware then finds the key, decrypts with the
+wrong nonce and calls every one of them forged. When sending, the driver leaves room for header and check value, and the firmware encrypts with its own packet number, also its requests for bundles.
+
 **Receiving.** The hardware finds the key in a table, `0x1867c` its address, `0x18680` places (128), `0x18684` how many to look at (16), `0x18688` = `0x600000`. An entry is `{ first 4 bytes of the sender,
 last 2 bytes | key number << 16 | group << 18 | 1 << 31, address of the key record }`. Its place, or one of the next 16 behind it:
 
@@ -292,6 +295,43 @@ again. The original sends 20 frames in 3.5 ms.
   buffer for the header, with their length in the usual place.
 - `0x18084`: for how long others have reserved the channel (NAV).
 
+## Being an access point
+
+`fw/ap.c` and the parts for stations in `fw/station.c`. Tried with a phone as client, WPA2, 2.4 and 5 GHz.
+
+**Timers for beacons**, in microseconds of the clock `0x1054` (64 bits with `0x1058`), as in ath9k:
+
+| | next | period |
+|---|---|---|
+| time of the beacon (TBTT) | `0x1064` and `0x10dc` | `0x1084` and `0x10fc` |
+| the beacon queue may start: 512 us before | `0x1068` | `0x1088` |
+| the processor should prepare one: 5120 us before | `0x106c` | `0x108c` |
+
+`0x10bc` switches them on: bit 0 the first, 1 the second, 2 the third; `0x64000` belongs to it. They go on by themselves by their period. `0x18120` bit 3 lets the hardware put the time into frames.
+
+**Bit 0 is not optional.** Nothing is sent that would not be over before the next beacon. With the other two on and the first one off, the time of the next beacon stays in the past, and *no queue sends anything any more*, without an
+error: `0x10840` shows them busy for ever. The closed firmware has bit 0 off, because it uses a second set of timers with a clock of its own for this (`0x1134`, `0x10d4`; the ROM's `0x941b08` sets up both): meant for being a client and an access
+point at once, where the first clock follows somebody else's.
+
+**The beacon queue** is number 9: mode `0x109e4` = `0x18a2` (bit 1: opens with the second timer, bit 7: beacons; the rest as in ath9k's `AR_Q_MISC`), `0x11064` = `0x100000` (no random pause), `0x11124` = `0x03250000`. `0x11100 + 4q` is
+`AR_D_MISC` of ath9k: bit 16 beacons, 17-18 holds back the other queues, 21 no pause afterwards. The descriptor is like that of any other frame with the bits `0xc10060` in word 13 and `0x00808000` in word 14. The closed firmware uses queue 8 for the
+frames for everybody after it; ours sends them with the ordinary queue as soon as the beacon is out.
+
+**Bits of word 13** below the transmit power: 16 nobody acknowledges, 24 the time goes into the frame (answers to searches, together with bit 6), 22-23 beacons. Data for everybody has `0x10060`.
+
+**Data for everybody must have a rate that the beacon calls basic**, otherwise clients may ignore it. The driver says which (`VDEV_SET_PARAM` `0x15` management, `0x1f` everybody, `0x20` groups), with the same numbers as in the descriptor.
+
+**The filter** `0x1803c` is `0x184297`: also requests of those who search, and PS-Poll. `0x18004` bit 16: we are the access point, do not take over the time of others. With several interfaces `0x180e0` / `0x180e4` has the bits of the address that count.
+
+**Commands of the host**: service bit 0 (`BEACON_OFFLOAD`) says that the firmware sends the beacons. Then come `0x7003` (vdev, place of the TIM element, length; the frame) and `0x7007` (answer to searches), and the vdev has type 1. The TIM element is ours:
+number of beacons until the next DTIM, period, bit 0 of the third byte if something for everybody follows, then a bit for each client that sleeps and has frames waiting. Keys for everybody are installed for our own address.
+Event `0x6001` tells the host that a client does not answer any more.
+
+**Clients that sleep** say so with a bit in each frame. What is for them is copied to a store of its own (24 frames), so that nobody else has to wait, and leaves when they wake up or ask for one frame (PS-Poll); nothing waits longer than 8 s. If any of
+them sleeps, frames for everybody wait for the beacon with count 0. Phones do not wake up for each of these: a Galaxy Note 4 hears between none and half of the single broadcasts, with the closed firmware just as with ours.
+
+**Not done**: U-APSD, more than 17 clients, clients that only know 802.11b, channels where radar has to be avoided (refused: we do not recognize it yet).
+
 ## Sharing with Bluetooth
 
 Bluetooth is a second, separate computer on the same chip, with its own ROM and its own line to the host. Both use one antenna and one preamplifier. They exchange short messages through a unit
@@ -326,7 +366,8 @@ wake `waiti 0`. Numbers:
 | 7 | mailbox: `0x805c` which (24-27 received, 28-31 sent), `0x8058` pending |
 | 8 | timers, pending in `0x844` (bit 5: the one below) |
 | 26, 29 | sleeping and waking of the whole chip in the closed firmware; not used by ours |
-| 30, 31 | watchdog |
+| 30 | watchdog |
+| 31 | not the watchdog, as we thought at first: the closed firmware looks at the lowest two bits of `0x844` and goes on. Not used by ours |
 
 **Timer** with 32768 Hz that goes on while everything else sleeps: `0x84c` time, `0x848` when, `0x850` = 4 on, `0x854` bit 0 has come (0 clears it, writing 1 makes it come now). The registers take over what is written with its slow clock: write
 the time, wait for two ticks, then clear and switch it on. Otherwise it still compares with the old time and comes at once. What is written right before the radio goes to sleep gets lost.

@@ -3,7 +3,7 @@
 # usage: publish DIRECTORY  - copies what is useful for others into DIRECTORY (a repository of its own) and refuses if something private is in it
 cd "$(dirname "$(realpath "$0")")/.." || exit 1; D=$(realpath -m "$1"); [ "$1" ] || exit 1
 KEEP="firmware image.py tables.py checklit.py crash notes rates bundles speed watch live better ask tune listen hear meter busy bursts registers difference dis.py where.py talk.py timeline beacon reach compare bench polite publish away takeover heard tweak.py wide.py calls.py"
-L=$(git ls-files fw test lab kmod takeover .gitignore HARDWARE.md LICENSE README.md toolchain.nix wifi.sh t/radio.c t/powercycle.sh t/again.sh t/overhear.sh t/hour.sh; for k in $KEEP; do echo "scripts/$k"; done)
+L=$(git ls-files fw test lab kmod takeover .gitignore HARDWARE.md LICENSE README.md toolchain.nix wifi.sh t/radio.c t/powercycle.sh t/again.sh t/overhear.sh t/hour.sh t/ap.sh; for k in $KEEP; do echo "scripts/$k"; done)
 mkdir -p "$D"; find "$D" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 for f in $L; do mkdir -p "$D/$(dirname "$f")"; cp -p "$f" "$D/$f" || exit 1; done
 B=$(cat private/serial; awk '{print $1}' private/router.txt; cat private/names.txt 2>/dev/null)

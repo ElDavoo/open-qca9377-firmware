@@ -13,10 +13,13 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 |---|---|
 | Search | works, also while connected without losing it; asks where the law allows it, also with a made up address; load and noise of each channel (`iw survey dump`) |
 | Connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
+| Protected management frames (802.11w, PMF) | work, tried as an access point that requires them. WPA3 needs nothing else from the firmware (its login, SAE, is done by Linux), but we had no device to try it with |
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
 | 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz (802.11ac, 433 Mbit/s on the air), sending with up to 40 MHz (802.11n, 150 Mbit/s) |
 | TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 87 to 94 Mbit/s (closed firmware: 50, 50, 114), from it 61 to 70 (98 to 101) |
 | TCP on 2.4 GHz, far from the router, three rounds in turns; it varies a lot | to the tablet 34 to 100 Mbit/s, on average 61 (closed firmware: 3 to 90, 36), from it 27 to 38, 31 (1 to 29, 17) |
+| **Access point** (hotspot), WPA2 and open | works on 2.4 and 5 GHz with 20 and 40 MHz: beacons, answers to searches, clients that sleep, frames for everybody, up to 17 clients (tried with one); see [below](#hotspot) |
+| TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89 |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
@@ -26,7 +29,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WPA3 and protected management frames are untested; access point, sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS, wake on WLAN; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); client and access point at once, WDS, sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS, wake on WLAN; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
 
@@ -44,6 +47,24 @@ scripts/firmware path/to/firmware-sdio-5.bin
 
 The result is `out/firmware-sdio-5.bin`. Put it in place of the original, in `/lib/firmware/ath10k/QCA9377/hw1.0/` or `/vendor/firmware/ath10k/QCA9377/hw1.0/`, and load `ath10k_sdio` again. Everything is loaded into the RAM of the chip at each start, nothing
 is written permanently, and there is no signature check: with the original file back everything is as before.
+
+## Hotspot
+
+Android's or hostapd's ordinary hotspot works with the unmodified driver. On Android from the command line, on 2437 MHz, or on 5 GHz with up to 40 MHz:
+
+```sh
+cmd wifi start-softap myname wpa2 mypassword -f 2437
+cmd wifi start-softap myname wpa2 mypassword -b 5 -w 40
+```
+
+Channels on which radar has to be avoided (5260 to 5720 MHz) are refused. 802.11ac rates are only received, not sent.
+
+**A fault in Linux can stop the whole tablet.** The driver for the SDIO controller (`dw_mmc`) sometimes keeps back the last bytes of a transfer, depending on where the buffer lies in memory; then an interrupt comes 125,000 times a second and the
+kernel gives up after 45 s. It has nothing to do with the firmware, but so far we have only seen it with ours, as a hotspot: once every one or two starts on 5200 MHz. `kmod/piofix.c` corrects it in a running kernel; the correction for Linux itself is [here](https://github.com/alessandro-fontana/linux-exynos7870/pulls).
+
+`t/ap.sh` starts one without Android's settings, with any line of hostapd's own, for example with protected management frames required: `ap.sh start 5180 wlan0 ieee80211w=2 'ht_capab=[HT40+][SHORT-GI-40]'`.
+
+Tried for five minutes on 5180 MHz with 40 MHz and protected management frames, with a phone (Galaxy Note 4) beside the tablet: always connected, 190 of 190 pings, 83 to 93 Mbit/s to the tablet and 77 to 81 to the phone. Longer runs and several clients at once are untested.
 
 ## Monitor mode
 
@@ -73,6 +94,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/station.c` | networks, keys, the queue, bundles, choice of the rate |
 | `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
 | `fw/tables.c` | settings of the radio, from the closed firmware of your device |
+| `fw/ap.c` | access point: beacons, answers to searches |
 | `fw/power.c`, `rest.c` | sleeping between beacons, noticing that the access point is gone; interrupts and timer |
 | `fw/offset.c` | constant voltage of the receiver |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
@@ -83,7 +105,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 
 ## Tools for looking into the chip
 
-They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the chip. `kmod/` is a small kernel module that gives a program direct access to it (GPL-2.0, everything else is MIT).
+They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the chip. `kmod/` has `piofix.c` (see [hotspot](#hotspot)) and a small kernel module that gives a program direct access to it (GPL-2.0, everything else is MIT).
 
 | | |
 |---|---|

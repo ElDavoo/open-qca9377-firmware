@@ -17,6 +17,7 @@ struct rx {
 };
 enum { RX_BUFFERS = 64 };
 uint32_t receive_start(uint32_t filter);		/* after a reset of the radio; the filter is what goes to 0x1803c */
+void receive_filter(uint32_t filter);
 struct rx *receive_next(void);			/* the next frame or 0 */
 uint32_t receive_waiting(void);			/* how many wait */
 void receive_done(void);			/* gives it back */

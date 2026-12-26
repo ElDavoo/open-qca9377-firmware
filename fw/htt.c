@@ -2,7 +2,7 @@
 /* HTT, the host's protocol for data packets */
 #include "fw.h"
 #include "station.h"
-enum { H2T_VERSION = 0, H2T_FRAME = 1, T2H_VERSION = 0, T2H_FRAME = 1, T2H_PEER = 3, T2H_NO_PEER = 4, T2H_SENT = 7, T2H_SECRET = 0x0b, T2H_CREDITS = 0x0f, REPORT = 1 << 16 };
+enum { H2T_VERSION = 0, H2T_FRAME = 1, T2H_VERSION = 0, T2H_FRAME = 1, T2H_PEER = 3, T2H_NO_PEER = 4, T2H_SENT = 7, T2H_SECRET = 0x0b, T2H_CREDITS = 0x0f, REPORT = HTT_REPORT };
 enum { FRAME_HEAD = 16, NOT_ENCRYPTED = 1 << 2, NO_TID = 1 << 7, CHECKSUM = 1 << 14, WANTS_REPORT = 1 << 15 };
 /* a station gets a number, with which the host knows it from now on; or loses it */
 void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on)
@@ -44,6 +44,10 @@ struct { uint32_t given, came, frames, thrown, messages; } htt_counts;
 void htt_sent(uint32_t id, uint32_t result)
 {
 	back++;
+	htt_report(id, result);
+}
+void htt_report(uint32_t id, uint32_t result)
+{
 	if (!(id & REPORT)) return;
 	uint8_t *m = htc_room();
 	put32(m, T2H_SENT | (NO_TID | result) << 8 | 1 << 16);

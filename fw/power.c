@@ -62,11 +62,12 @@ uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 /* again and again if there is nothing to do. Result: how long the processor may rest, in microseconds; 0: come back at once */
 uint32_t power_run(void)
 {
-	uint32_t vdev = station_link();
+	uint32_t alone, vdev = station_link(&alone);
 	if (vdev == NO_LINK) { saving.state = AWAKE; saving.heard = now(); return LONGEST_REST; }
 	if (scan_on()) { saving.heard = saving.active = now(); saving.state = AWAKE; return 0; }
 	if (saving.tell) { saving.tell = 0; station_tell(0); }
 	if (now() - saving.heard > LOST && !saving.reported) { saving.reported = 1; power_counts.lost++; wmi_lost(vdev); }
+	if (!alone) { if (saving.state != AWAKE) { saving.state = AWAKE; station_tell(0); } return LONGEST_REST; }		/* an access point has to be there all the time */
 	switch (saving.state) {
 	case AWAKE:
 		if (!saving.wanted || !saving.interval || now() - saving.active < saving.inactive || now() - saving.heard > 2 * saving.interval) break;

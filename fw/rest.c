@@ -17,13 +17,13 @@ static void tick(void) { for (uint32_t n = 0; n < 2; n++) for (uint32_t t = get(
  * If the main loop stands still, the watchdog comes. The host then gets a record as after an exception, for which the ROM cares itself: 60 words, the address in 0x400804, and a signal through 0x8060. The
  * driver writes it to the log and starts us again.
  */
-enum { WATCH_MODE = 0x830, WATCH_INTERRUPT = 6, WATCH_TIME = 0x838, SECOND = 32768, WATCH_AGAIN = 0x840, WATCHDOG = 3u << 30, RECORD = 0x400124 };
+enum { WATCH_MODE = 0x830, WATCH_INTERRUPT = 6, WATCH_TIME = 0x838, SECOND = 32768, WATCH_AGAIN = 0x840, WATCHDOG = 1u << 30, RECORD = 0x400124 };
 static uint32_t record[60];
 uint32_t rest_crash(uint32_t what)
 {
 	record[1] = what;
 	__asm__ volatile("rsr %0, epc1; rsr %1, epc2; rsr %2, epc3; rsr %3, epc4" : "=a"(record[4]), "=a"(record[5]), "=a"(record[6]), "=a"(record[7]));
-	record[2] = what >= 30 ? record[7] : record[4];		/* the watchdog has level 4 */
+	record[2] = what == 30 ? record[7] : record[4];		/* the watchdog has level 4 */
 	put(WATCH_MODE, 0); enable(0);
 	((void (*)(uint32_t *))get(RECORD))(record);
 	for (;;) ;
@@ -34,7 +34,7 @@ void rest_start(void)
 	enable(0);
 	for (uint32_t n = 2; n <= 8; n++) if (ALL >> n & 1) { rom_irq_attach(n, came, 0); rom_irq_also(n, ALL); }
 	put(MBOX_INT_ENABLE, 0xff000000);
-	rom_irq_attach(30, rest_crash, 30); rom_irq_attach(31, rest_crash, 31);
+	rom_irq_attach(30, rest_crash, 30);
 	put(WATCH_MODE, 0); put(WATCH_TIME, WATCH_SECONDS * SECOND); put(WATCH_AGAIN, 1); tick(); put(WATCH_MODE, WATCH_INTERRUPT);
 	__asm__ volatile("wsr %0, intclear; rsync" :: "a"(WATCHDOG));	/* there is an old one from starting */
 	enable(WATCHDOG);

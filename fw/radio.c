@@ -201,11 +201,11 @@ uint32_t radio_power(uint32_t rate) { return radio_power_wide(rate, 0); }
 uint32_t radio_number(uint32_t mhz) { return mhz == 2484 ? 14 : mhz < 3000 ? (mhz - 2407) / 5 : (mhz - 5000) / 5; }
 /* our address (frames to it are acknowledged), the network and our number in it. The mask: every bit of the address counts, or we would acknowledge what is meant for others */
 enum { OWN = 0x18000, NETWORK = 0x18008, OWN_MASK = 0x180e0 };
-void radio_address(const uint8_t *own, const uint8_t *network, uint32_t number)
+void radio_address(const uint8_t *own, const uint8_t *network, uint32_t number, const uint8_t *mask)
 {
 	put(OWN, own[0] | own[1] << 8 | own[2] << 16 | (uint32_t)own[3] << 24);
 	put(OWN + 4, (get(OWN + 4) & 0xffff0000) | own[4] | own[5] << 8);
-	put(OWN_MASK, ~0u); put(OWN_MASK + 4, 0xffff);
+	put(OWN_MASK, mask[0] | mask[1] << 8 | mask[2] << 16 | (uint32_t)mask[3] << 24); put(OWN_MASK + 4, mask[4] | mask[5] << 8);
 	put(NETWORK, network[0] | network[1] << 8 | network[2] << 16 | (uint32_t)network[3] << 24);
 	put(NETWORK + 4, (number & 0x3fff) << 16 | network[4] | network[5] << 8);
 }
@@ -288,11 +288,12 @@ int radio_init(void)
 	return 1;
 }
 uint32_t radio_width = 20;
+uint32_t radio_mode_mhz(uint32_t mode) { return mode == 10 ? 80 : mode == 6 || mode == 7 || mode == 9 ? 40 : 20; }
 static uint32_t channel_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 {
 	high_band = freq > 3000;
 	struct channel c = { .freq = freq, .middle = middle, .mode = mode, .power = allowed_dbm, .gain = allowed_gain, .limit = 2 * allowed_dbm };
-	radio_width = mode == 10 ? 80 : mode == 6 || mode == 7 || mode == 9 ? 40 : 20;
+	radio_width = radio_mode_mhz(mode);
 	return rom_radio_reset(&c, 0, 1, 1);
 }
 uint32_t radio_channel(uint32_t freq) { return channel_wide(freq, freq, freq < 3000 ? MODE_11G : MODE_11A); }

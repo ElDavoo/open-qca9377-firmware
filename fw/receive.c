@@ -8,6 +8,8 @@ enum { FILTER = 0x1803c, DIAG = 0x18048, DIAG_NO_RECEIVE = 1 << 5, DIAG_ABORT = 
 #define WORD(part) (__builtin_offsetof(struct rx, part) / 4)
 static struct rx *buffers[RX_BUFFERS], *memory;
 static uint32_t next;
+/* What goes into the first byte of the CCMP nonce of management frames (IEEE 802.11, 12.5.3.3.4: bit 4). After a reset it is 0x0f, and nothing can be decrypted. As AR_PCU_MISC_MODE2_MGMT_QOS in ath9k */
+enum { MODE2 = 0x18344, MANAGEMENT = 0xff00, MANAGEMENT_NONCE = 0x1000 };
 uint32_t receive_start(uint32_t filter)
 {
 	static const uint16_t offsets[10] = { WORD(attention), WORD(fragments), WORD(packet_start), WORD(packet_end), WORD(frame_start), WORD(frame_end),
@@ -19,12 +21,13 @@ uint32_t receive_start(uint32_t filter)
 	next = rom_ring_get(0) % RX_BUFFERS;
 	rom_ring_set(0, (next + RX_BUFFERS - 1) % RX_BUFFERS);
 	rom_ring_on(0);
+	put(MODE2, (get(MODE2) & ~MANAGEMENT) | MANAGEMENT_NONCE);
 	put(FILTER, filter); put(MULTICAST_LOW, ~0u); put(MULTICAST_HIGH, ~0u);
-	put(OWN_MASK, ~0u); put(OWN_MASK + 4, 0xffff);		/* after a reset 0: then frames for anybody would be acknowledged */
 	put(DIAG, get(DIAG) & ~(DIAG_NO_RECEIVE | DIAG_ABORT));
 	rom_receiver_on(); rom_rings_on(1);
 	return (uint32_t)memory;
 }
+void receive_filter(uint32_t filter) { put(FILTER, filter); }
 struct rx *receive_next(void) { return next == rom_ring_get(0) ? 0 : buffers[next]; }
 uint32_t receive_waiting(void) { return (rom_ring_get(0) + RX_BUFFERS - next) % RX_BUFFERS; }
 void receive_done(void)
