@@ -13,13 +13,13 @@
 enum { CLOCK = 0x1054, CHANNELS = 64, NAMES = 16, ELEMENTS = 512, SHORTEST = 110, SHORTEST_ACTIVE = 30, REST = 50, ASK_AGAIN = 20000, FILTER = 0x180217 };	/* clock in microseconds; frames for us and all, beacons */
 enum { STARTED = 1, COMPLETED = 2, FOREIGN_CHANNEL = 8, START_FAILED = 64 };
 enum { REASON_COMPLETED = 0, REASON_CANCELLED = 1, REASON_FAILED = 4 };
-enum { BAD = 1u << 30, DONE = 1u << 31, LENGTH = 0x3fff, CHECKSUM = 4, BEACON = 0x80, PROBE_ANSWER = 0x50 };
+enum { BAD = 1u << 30, DONE = 1u << 31, LENGTH = 0x3fff, CHECKSUM = 4, BEACON = 0x80, PROBE_ANSWER = 0x50, REQUEST = 0x40, REQUESTS = 0x189cbf };	/* the last one: filter; bit 7 alone does not let them through */
 enum { SENT_FOR = 0x180ec, HEARD_FOR = 0x180f0, BUSY_FOR = 0x180f4, CYCLES = 0x180f8, NOISE = 0x19e1c };	/* counters with 88 MHz */
 enum { LISTEN_ONLY = 1 << 7, RADAR = 1 << 10 };			/* flags of a channel */
 static struct { struct scan_order o; uint32_t at, until, latest, busy, asked, on, away; uint16_t channel[CHANNELS]; uint8_t name[NAMES][33], elements[ELEMENTS], mac[6]; } scan;
 static struct { uint16_t mhz, flags; uint8_t dbm, gain; } law[CHANNELS];
 static uint32_t laws;
-struct { uint32_t scans, channels, frames, bad, passed, asked, tuning, away; } scan_counts;	/* tuning, away: microseconds, the longest time */
+struct { uint32_t scans, channels, frames, bad, passed, asked, tuning, away, sent, there, requests; } scan_counts;	/* tuning, away: microseconds, the longest time */
 
 /* what is allowed on a channel; the list comes again after each change of the country */
 void scan_law(uint32_t at, uint32_t mhz, uint32_t flags, uint32_t dbm, uint32_t gain)
@@ -73,6 +73,8 @@ static void home(void)
 	scan.away = 0;
 	station_return();
 }
+/* one channel, only listening, and requests of others are not to be left out */
+static uint32_t being_there(void) { return (scan.o.flags & (SCAN_NO_REQUESTS | SCAN_LISTEN_ONLY | SCAN_OWN)) == SCAN_LISTEN_ONLY && scan.o.channels == 1; }
 static void finish(uint32_t event, uint32_t reason) { scan.on = 0; home(); tell(event, reason, 0); if (scan.o.flags & SCAN_OWN) seek_done(reason == REASON_COMPLETED); }
 static uint32_t leave(void)
 {
@@ -83,10 +85,10 @@ static uint32_t leave(void)
 	radio_allowed(i < laws ? law[i].dbm : 0, i < laws ? law[i].gain : 0);
 	if (!radio_tune(mhz)) return 0;
 	radio_address(scan.mac, (const uint8_t *)"\0\0\0\0\0", 0, (const uint8_t *)"\377\377\377\377\377\377");
-	if (!receive_start(FILTER)) return 0;
+	if (!receive_start(FILTER | (being_there() ? REQUESTS : 0))) return 0;
 	transmit_start();
 	if (get(CLOCK) - from > scan_counts.tuning) scan_counts.tuning = get(CLOCK) - from;
-	scan_counts.channels++;
+	scan_counts.channels++; scan_counts.there += being_there();
 	statistics(0);
 	tell(FOREIGN_CHANNEL, REASON_COMPLETED, mhz);
 	may = !(scan.o.flags & SCAN_LISTEN_ONLY) && i < laws && !(law[i].flags & (LISTEN_ONLY | RADAR)) && (scan.o.names || scan.o.flags & SCAN_OWN);
@@ -123,8 +125,34 @@ void scan_start(const struct scan_order *o, const uint8_t *channels, uint32_t co
 	else if (!leave()) finish(START_FAILED, REASON_FAILED);
 }
 uint32_t scan_on(void) { return scan.on; }
+/*
+ * Being on a channel for a while (ath10k: remain on channel; Wi-Fi Direct needs it to be found and to agree with others): a search of one channel that also passes on the requests of others and
+ * what is meant for us, and where the host sends frames meanwhile.
+ */
+uint32_t scan_send(uint32_t vdev, uint8_t *f, uint32_t len, uint32_t *result)
+{
+	static uint16_t number;
+	uint32_t i;
+	if (!scan.on || !scan.away || !being_there() || vdev != scan.o.vdev || (f[0] & 0xc)) return 0;
+	for (i = 0; i < laws && law[i].mhz != scan.channel[scan.at]; i++) ;
+	*result = 1;
+	if (i == laws || law[i].flags & (LISTEN_ONLY | RADAR) || len < 24) return 1;
+	f[22] = ++number << 4; f[23] = number >> 4;
+	uint32_t s = transmit_with(f, len, RATE_6M, radio_power(RATE_6M));		/* Wi-Fi Direct never uses the rates of 802.11b */
+	*result = s && (f[4] & 1 || transmit_heard()) ? 0 : 2;
+	scan_counts.sent++;
+	return 1;
+}
 uint32_t scan_away(void) { return scan.away; }
 void scan_stop(void) { if (scan.on) finish(COMPLETED, REASON_CANCELLED); }
+static uint32_t for_us(const struct rx *r, uint32_t len)
+{
+	const uint8_t *f = r->data;
+	if (len < 24 + CHECKSUM || len > sizeof r->data || f[0] & 0xc) return 0;
+	scan_counts.requests += f[0] == REQUEST;
+	for (uint32_t i = 0; i < 6; i++) if (f[4 + i] != scan.mac[i]) return f[0] == REQUEST;
+	return 1;
+}
 /* called again and again by the main loop */
 void scan_run(void)
 {
@@ -142,7 +170,7 @@ void scan_run(void)
 		uint32_t len = r->packet_start[0] & LENGTH, type = r->head[0];
 		scan_counts.frames++;
 		if (r->attention & BAD || !(r->attention & DONE)) scan_counts.bad++;
-		else if ((type == BEACON || type == PROBE_ANSWER) && len > 36 + CHECKSUM && len <= sizeof r->data) {
+		else if (((type == BEACON || type == PROBE_ANSWER) && len > 36 + CHECKSUM && len <= sizeof r->data) || (being_there() && for_us(r, len))) {
 			(scan.o.flags & SCAN_OWN ? seek_frame : wmi_management)(r->data, len - CHECKSUM, radio_number(scan.channel[scan.at]), radio_strength(r->radio_start[4] & 0xff, 0));
 			scan_counts.passed++;
 		}

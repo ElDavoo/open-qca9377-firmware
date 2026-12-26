@@ -80,6 +80,8 @@ static uint32_t send(uint8_t *m, uint32_t len, uint32_t number)
 {
 	uint32_t flags = get16(m + 2), n = get16(m + 4), id = get16(m + 6) | (flags & WANTS_REPORT ? REPORT : 0);
 	enum { KIND_OF_FRAME = 5 };					/* 0: raw, from a monitor interface */
+	uint32_t result;
+	if (n + FRAME_HEAD <= len && scan_send(flags & 0x3f, m + FRAME_HEAD, n, &result)) { htt_sent(id, result); return 0; }
 	if (n + FRAME_HEAD <= len && !(m[1] >> KIND_OF_FRAME)) { if (!station_raw(flags & 0x3f, m + FRAME_HEAD, n, id, number)) return 1; }
 	else if (n + FRAME_HEAD <= len && !station_send(flags & 0x3f, m + FRAME_HEAD, n, m[1] & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
 	htt_counts.thrown++;

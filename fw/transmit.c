@@ -194,6 +194,7 @@ uint32_t transmit_with(const void *frame, uint32_t len, uint32_t rate, uint32_t 
 	while (!transmit_done(&ok)) ;
 	return report.status >> 31 ? report.status : 0;
 }
+uint32_t transmit_heard(void) { return report.w0[16] >> 31; }
 uint32_t transmit(const void *frame, uint32_t len, uint32_t rate, uint32_t *acknowledged)
 {
 	uint32_t s = transmit_with(frame, len, rate, radio_power(rate));
