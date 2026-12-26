@@ -28,8 +28,8 @@ uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MH
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
 static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
-static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token, sleeps, number, group_key; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window; uint32_t sent, flags, asked, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
-enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
+static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token, sleeps, number, group_key; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window, gap; uint32_t skip, gap_at; uint32_t sent, flags, asked, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
 /* microseconds spent: decrypting, handing over to the host, encrypting; frames each; most frames found waiting in the ring */
@@ -46,9 +46,9 @@ static void renumber(struct peer *p);
 static uint32_t stale;				/* so many frames in the ring are from before the last change of a key */
 #ifdef EXPERIMENT
 struct { uint32_t on, rate, width; } station_force;		/* bundles only with this rate */
-uint32_t station_vht;
+uint32_t station_vht = 1;
 #else
-enum { station_vht = 0 };
+enum { station_vht = 1 };
 #endif
 static struct vdev *home(void) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz) return &vdevs[i]; return 0; }
 uint32_t station_home(void) { struct vdev *v = home(); return v ? v->mhz : 0; }
@@ -270,10 +270,7 @@ uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t gr
 static const uint16_t rates[RATES] = { RATE_6M, RATE_9M, RATE_12M, RATE_18M, RATE_24M, RATE_36M, RATE_48M, RATE_54M, RATE_HT, RATE_HT | 1, RATE_HT | 2, RATE_HT | 3, RATE_HT | 4,
 	RATE_HT | 5, RATE_HT | 6, RATE_HT | 7, RATE_HT | RATE_SHORT | 7, RATE_VHT, RATE_VHT | 1, RATE_VHT | 2, RATE_VHT | 3, RATE_VHT | 4, RATE_VHT | 5, RATE_VHT | 6, RATE_VHT | 7,
 	RATE_VHT | RATE_SHORT | 7, RATE_VHT | 8, RATE_VHT | RATE_SHORT | 8, RATE_VHT | 9, RATE_VHT | RATE_SHORT | 9 };
-/*
- * Sending VHT does not work yet: the descriptor is the same as the original's, but nobody answers. With 80 MHz something is on the air, with 20 most attempts end at once with 0x200 in the last
- * word of the report. So we send HT with up to 40 MHz, also to those who can do more
- */
+static uint32_t rate_of(const struct peer *p, uint32_t r) { return rates[r] | (rates[r] & RATE_HT && p->flags & PEER_LDPC ? RATE_LDPC : 0); }
 static uint32_t is_vht_peer(const struct peer *p) { return station_vht && p->flags & PEER_VHT; }
 static uint32_t width_of(const struct peer *p)			/* enum WIDTH_... */
 {
@@ -309,6 +306,8 @@ static uint32_t another(struct peer *p, uint32_t than)			/* one that would be be
 	}
 	return than;
 }
+/* the longer something is on its way, the slower */
+static uint32_t slower(struct peer *p, uint32_t r, uint32_t steps) { while (steps-- && r && usable(p, r - 1)) r--; return r; }
 /* n frames were sent, so many arrived */
 static void learn(struct peer *p, uint32_t rate, uint32_t ok, uint32_t n)
 {
@@ -341,7 +340,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * Frames on their way. One, or a bundle, is with the hardware. What does not arrive comes again up to ROUNDS times: what disturbs is often over a few milliseconds later. The host gets
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
-enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 12, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
+enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
 static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group; } waiting[WAITING];
 /*
  * Frames for stations that sleep, and those for everybody if one of them does, are copied to here, so that the others do not have to wait. The host gets its place back at once. `order` is the
@@ -352,7 +351,7 @@ static uint32_t orders;
 struct { uint32_t held, full, released, polled, group, kicked, old; } hold_counts;
 static uint32_t first, count, flying, flight_n;			/* flying: attempts at the first rate */
 static uint8_t flight[TX_MOST];
-struct { uint32_t bundles, frames, arrived, silent, asked, agreed, refused, dropped; } bundle_counts;
+struct { uint32_t bundles, frames, arrived, silent, asked, agreed, refused, dropped, skipped; } bundle_counts;
 static struct waiting *behind(uint32_t i) { return &waiting[(first + i) % WAITING]; }
 
 static uint32_t room(void) { return count < STATION_ROOM + 1; }		/* the rest is for frames of our own and for those that were held */
@@ -592,6 +591,12 @@ static void tell_nothing(struct peer *p)
 	struct waiting *w = enqueue(p->vdev, p, empty.f, sizeof empty.f, 0, OURS);
 	w->flag = &empty.busy; w->urgent = 1; count++;
 }
+#ifdef EXPERIMENT
+struct { uint32_t n, build, fly, end, idle, waiting, air, frames, last, empty, second, silent; } station_share;		/* where the time goes, in microseconds */
+#define SHARE(what) do { uint32_t t_ = get(CLOCK); station_share.what += t_ - station_share.last; station_share.last = t_; } while (0)
+#else
+#define SHARE(what) do { } while (0)
+#endif
 static void begin(struct waiting *w, struct peer *p)
 {
 	struct tx_plan plan;
@@ -603,8 +608,9 @@ static void begin(struct waiting *w, struct peer *p)
 	else if (w->data && p && !w->group) {
 		w->a = best(p, RATES); w->b = best(p, w->a); plan.tries[0] = bundle ? 1 : 2;
 		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = LONGEST_TIME / 2; }
-		if (bundle && cost(p, w->b) > cost(p, w->a) * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
-		plan.rate[0] = rates[w->a]; plan.rate[1] = rates[w->b]; plan.tries[1] = bundle ? 1 : 2;
+		if (w->rounds >= 3) { w->b = slower(p, w->a, w->rounds - 1); if (w->rounds >= 6) w->a = slower(p, w->a, w->rounds - 4); limit = LONGEST_TIME / 2; }
+		else if (bundle && cost(p, w->b) > cost(p, w->a) * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
+		plan.rate[0] = rate_of(p, w->a); plan.rate[1] = rate_of(p, w->b); plan.tries[1] = bundle ? 1 : 2;
 		if (bundle) plan.width = width_of(p);
 #ifdef EXPERIMENT
 		if (bundle && station_force.on) { plan.rate[0] = plan.rate[1] = station_force.rate; plan.width = station_force.width; }
@@ -614,6 +620,7 @@ static void begin(struct waiting *w, struct peer *p)
 		plan.tries[0] = 1; plan.tries[1] = 0;
 	} else { plan.rate[0] = RATE_6M; plan.rate[1] = slow_rate(&vdevs[w->vdev], VDEV_SLOW); plan.tries[0] = 4; plan.tries[1] = 3; }
 	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = 0; }
+	SHARE(idle);
 	flying = plan.tries[0]; flight_n = 0;
 	power_active();
 	for (uint32_t i = (w - waiting + WAITING - first) % WAITING; i < count; i++) {
@@ -630,9 +637,13 @@ static void begin(struct waiting *w, struct peer *p)
 		frames[flight_n].data = x->frame; frames[flight_n].len = x->len;
 		flight[flight_n++] = x - waiting;
 	}
-	if (!bundle) { transmit_begin(w->frame, w->len, &plan, 0, w->secret ? &secret : 0); return; }
+	if (!bundle) { transmit_begin(w->frame, w->len, &plan, 0, w->secret ? &secret : 0); SHARE(build); return; }
 	bundle_counts.bundles++; bundle_counts.frames += flight_n;
 	transmit_bundle(frames, flight_n, &plan, &secret);
+	SHARE(build);
+#ifdef EXPERIMENT
+	station_share.n++; station_share.waiting += count; station_share.air += airtime(plan.rate[0], plan.width, bytes, &symbols); station_share.frames += flight_n;
+#endif
 }
 /* looks whether the hardware has finished, and what became of it; 0: still at it */
 static uint32_t landed(void)
@@ -641,7 +652,11 @@ static uint32_t landed(void)
 	struct peer *p = peer_for(w);
 	uint32_t ok, arrived = 0, n = transmit_done(&ok), sent = flight_n, bundle;
 	if (!n) return 0;
+	SHARE(fly);
 	n--; station_counts.attempts += n;
+#ifdef EXPERIMENT
+	station_share.second += n > flying;
+#endif
 	bundle = w->secret && p && p->bundles == BUNDLES_YES;
 	if (bundle) sent = transmit_carried(n > flying, flight_n);
 	for (uint32_t i = sent; i < flight_n; i++) {			/* was not on the air: this round does not count */
@@ -654,23 +669,56 @@ static uint32_t landed(void)
 		arrived += good;
 		if (good || x->frame[4] & 1) finished(x, 0);
 		else if (x->urgent && x->rounds >= 2 && p && p->sleeps) x->urgent = 0;		/* sleeps again: waits for the next time */
-		else if (x->rounds >= (sent > 1 || bundle ? BUNDLE_ROUNDS : ROUNDS)) { bundle_counts.dropped++; finished(x, 2); }
+		else if (x->rounds >= (sent > 1 || bundle ? BUNDLE_ROUNDS : ROUNDS)) {
+			if (x->frame[0] == 0x84 && p) { p->skip = 1; p->gap = x->frame[18] >> 4 | x->frame[19] << 4; p->gap_at = get(CLOCK) + 10000; }
+			if (bundle) { p->skip = 1; p->gap = ((x->frame[22] >> 4 | x->frame[23] << 4) + 1) & 0xfff; p->gap_at = get(CLOCK); }
+			bundle_counts.dropped++; finished(x, 2);
+		}
 	}
 	if (station_away) arrived = 0;
 	if (bundle) { bundle_counts.arrived += arrived; bundle_counts.silent += !arrived; }
 	if (p && !w->group) { if (arrived) alive(p); else unanswered(p); }
 	if (w->a != NO_RATE && p) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
 	flying = 0;
+	SHARE(end);
 	return 1;
+}
+/*
+ * After a frame that never arrived the other side keeps all later ones back for a while (a router here: 0.3 s) in case it still comes. A request for an acknowledgement (IEEE 802.11, 9.3.1.7)
+ * tells it from which number on it may go on: when all older ones are done.
+ */
+static void skip(void)
+{
+	static struct { uint8_t busy, room[3], f[24]; } request ALIGNED;
+	if (request.busy || !room()) return;
+	for (uint32_t k = 0; k < PEERS; k++) {
+		struct peer *p = &peers[k];
+		uint32_t from = p->next_qos & 0xfff;
+		if (!p->on || !p->skip || (int32_t)(get(CLOCK) - p->gap_at) < 0) continue;
+		if (p->bundles != BUNDLES_YES) { p->skip = 0; continue; }
+		for (uint32_t i = 0; i < count; i++) {
+			struct waiting *x = behind(i);
+			if (!x->done && x->secret && !x->group && peer_for(x) == p) { from = x->frame[22] >> 4 | x->frame[23] << 4; break; }
+		}
+		if ((from - p->gap) & 0x800) continue;
+		rom_memset(request.f, 0, sizeof request.f);
+		request.f[0] = 0x84; copy(request.f + 4, p->mac, 6); copy(request.f + 10, vdevs[p->vdev].mac, 6);
+		request.f[16] = 4; request.f[18] = from << 4; request.f[19] = from >> 4;		/* with a bit for each frame, traffic class 0 */
+		struct waiting *w = enqueue(p->vdev, p, request.f, 20, 0, OURS);
+		w->flag = &request.busy; w->urgent = 1; count++;
+		request.busy = 1; p->skip = 0; bundle_counts.skipped++;
+		return;
+	}
 }
 static void send_run(void)
 {
 	struct waiting *w = &waiting[first];
 	struct peer *p;
-	if (!count || mbox_free() < 3) return;
+	if (!count) { SHARE(empty); return; }
+	if (mbox_free() < 3) return;
 	if (flying && !landed()) return;
 	if (!count) return;
-	set_aside();
+	set_aside(); skip();
 	for (uint32_t i = 0; i < 2 * count; i++) {			/* first those that cannot wait */
 		w = behind(i % count); p = peer_for(w);
 		if (w->done || (i < count && !w->urgent)) continue;

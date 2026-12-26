@@ -229,7 +229,7 @@ A queue gets the address of a descriptor of 64 words (`struct tx` in `fw/transmi
 | 15, 16 | traffic class << 16, or `0xffff0000`: none; `0xffffffff` |
 | 18, 19 | `0x10000000`; 19 is `0x13000000` for HT bundles, `0x03000000` for VHT ones |
 | 20 | attempts: first series << 16, second << 20; channel widths of the first << 24, of the second << 28 (bits: 20, 40, 80, 160 MHz) |
-| 21-24 | first series, 20 MHz: half dB << 20 \| 1 << 16 (antenna) \| microseconds; rate << 24 (VHT: \| bytes of padding); symbols << 20 \| bytes with checksum; frames << 16 \| 1 if OFDM. HT: bit 30 of the first word, bit 28 short guard interval; the lower half of the last one is the smallest distance of two frames in units of 4 bytes |
+| 21-24 | first series, 20 MHz: half dB << 20 \| 1 << 16 (antenna) \| microseconds; rate << 24 (VHT: \| bytes of padding); symbols << 20 \| bytes with checksum; frames << 16 \| 1 if OFDM. First word: bit 31 one symbol more, bit 30 LDPC, bit 28 short guard interval; the lower half of the last one is the smallest distance of two frames in units of 4 bytes |
 | 25-36 | first series, 40, 80, 160 MHz. **The hardware takes the widest one for which the channel is free at that moment.** Narrow takes longer, so that entry may hold fewer frames |
 | 37-52 | second series, the same |
 | 53 | **address for the report**; 0 ends in a bus error |
@@ -237,7 +237,18 @@ A queue gets the address of a descriptor of 64 words (`struct tx` in `fw/transmi
 
 Rates: `0x43` 1, `0x42` 2, `0x41` 5.5, `0x40` 11 Mbit/s; OFDM `3` 6, `7` 9, `2` 12, `6` 18, `1` 24, `5` 36, `0` 48, `4` 54; `0x80 | MCS` HT; `0xc0 | (streams - 1) << 4 | MCS` VHT.
 
-Times: HT 36 us + 4 us per symbol, VHT 40 + 4. VHT fills up the last symbol: the padding is `(symbols * bits - 16) / 8 - bytes`, rounded down, and `bytes` is a multiple of 4 also at the end.
+**Times, lengths and symbols have to be exact, or a VHT packet ends after 1 to 2 us with `0x200` in the last word of the report, or is on the air and nobody understands it** (`fw/transmit.c`: `airtime()`,
+`one_more()`, `go()`; checked against 79 packets of the original in `test/airtime.c`):
+
+- HT 36 us + 4 us per symbol, VHT 40 + 4. With the short guard interval 3.6 us per symbol, the sum rounded up.
+- Bit 30 of the first word: **LDPC**, the better error correction. Only for those who can receive it (the driver says so: flag `0x10000` of `PEER_ASSOC`). Symbols = (16 + 8 * bytes) / bits per symbol, rounded up; without LDPC 22
+  instead of 16.
+- LDPC sometimes needs **one symbol more** (IEEE 802.11, 19.3.11.7.5). With HT the hardware sees to that itself. With VHT bit 31 of the first word has to be set and the time is 4 us longer; the number of symbols in the third
+  word stays.
+- `bytes` of a bundle: each frame with 4 bytes in front, header and check value of the encryption and checksum, rounded up to a multiple of 4, **but not the last one**.
+- A frame may begin every 8 us. The hardware fills short ones up with empty words, but **they count**: each frame but the last takes at least 4 * distance + 4 bytes. That differs for each rate and width.
+- VHT fills up the last symbol. The lower half of the second word has the number of bytes for that: `(symbols * bits - 16) / 8 - bytes`, rounded down; without LDPC 22 instead of 16.
+
 Smallest distance of two frames: `bits * 2 * 27 / 800`. The original keeps an entry below about 3900 us. Bits per symbol, one stream, MCS 0-9:
 
 | MHz | |
@@ -293,6 +304,9 @@ each `RX_IND`. Linux also answers when the access point wants to begin with bund
 **Sending** is the business of the firmware: ask (`ADDBA`), wait for the answer, then send up to 64 numbers from the oldest one that is missing. In a bundle each frame has 4 bytes in front of it and is filled up to a multiple of 4,
 except for the last. The hardware does that; for the length in the descriptor you have to calculate it. All frames have consecutive packet numbers in the way of their sequence numbers, so a frame keeps its own when it is sent
 again. The original sends 20 frames in 3.5 ms.
+
+**A frame that is given up** leaves a gap, and the other side keeps everything behind it for a while in case it still comes (a router here: 0.3 s). A block acknowledgement request (control frame `0x84`) with the oldest number that
+is still to come ends that. Before that a frame is tried 20 times, from the third time on more and more slowly.
 
 **Sending with 40 MHz** works on 5 GHz: 150 Mbit/s on the air, 97 % arrive. On 2.4 GHz only 7 % did, and the original does not do it there either.
 
@@ -441,11 +455,6 @@ either: we pass on those that have changed and every tenth.
 
 ## Not understood yet
 
-- **Sending VHT**: no access point ever answered, with 20, 40 or 80 MHz. Descriptor, list of frames, key record and the time on the air as computed are the same as the original's. The counter of the
-  time spent sending (`0x180ec`) says that MCS0 with 20 MHz and MCS4 with 80 MHz go out, while MCS4 with 20 MHz and MCS7 with 80 MHz end after 1 to 2 us, then with `0x200` in the last word of the
-  report. Without effect: the registers of the MAC, the queues, the baseband and the block `0x20000` that are constant in the original while it sends and different here, group by group, set while
-  running; `0x1a7cc`; other values in words 2, 13, 15, 17, 18 and 19. Not tried: the same before the channel is set up. To go on: `CFLAGS=-DEXPERIMENT scripts/firmware ORIGINAL`, then `station_vht`,
-  `station_force` and `tx_tweak` can be set while it runs. Until then HT with 40 MHz is used, also with 802.11ac access points.
 - `0x20000` = `0x1000`, `0x20004` = `0x3fc0001`, `0x20010` = `0x1549` (bit 2 is set while the original works): unknown block, switched on after the baseband.
 - Reading everything in `0x800`-`0xd00`, `0x1100`-`0x1400` and `0x5100`-`0x5140` blocks the bus afterwards. Which address does it is not known.
 - The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.

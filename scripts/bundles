@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # usage: bundles  - what became of the bundles we sent, and how often each rate gets through
 cd "$(dirname "$(realpath "$0")")/.."; SY() { python3 scripts/image.py symbol out/fw.elf "$1"; }
-./wifi.sh wl try "win $(SY bundle_counts) 8" "win $(SY peers) 24" | awk '{for(i=2;i<=NF;i++) a[n++]=strtonum("0x"$i)}
-END{printf "bundles %d, frames %d (%.1f each), arrived %d (%.0f %%), without an answer %d | asked %d agreed %d refused %d | given up %d\n",a[0],a[1],a[0]?a[1]/a[0]:0,a[2],a[1]?100*a[2]/a[1]:0,a[3],a[4],a[5],a[6],a[7]}'
+./wifi.sh wl try "win $(SY bundle_counts) 9" "win $(SY peers) 24" | awk '{for(i=2;i<=NF;i++) a[n++]=strtonum("0x"$i)}
+END{printf "bundles %d, frames %d (%.1f each), arrived %d (%.0f %%), without an answer %d | asked %d agreed %d refused %d | given up %d, told so %d\n",a[0],a[1],a[0]?a[1]/a[0]:0,a[2],a[1]?100*a[2]/a[1]:0,a[3],a[4],a[5],a[6],a[7],a[8]}'
 ./wifi.sh wl try "win $(SY peers) 30" > /tmp/peers.txt; python3 - <<'PY'
 import struct
 w=[]

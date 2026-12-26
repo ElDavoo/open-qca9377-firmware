@@ -15,12 +15,13 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
 | Protected management frames (802.11w, PMF) | work, tried as an access point that requires them. WPA3 needs nothing else from the firmware (its login, SAE, is done by Linux), but we had no device to try it with |
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
-| 5 GHz: 802.11a/n/ac | works. Receiving with up to 80 MHz (802.11ac, 433 Mbit/s on the air), sending with up to 40 MHz (802.11n, 150 Mbit/s) |
-| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 87 to 94 Mbit/s (closed firmware: 50, 50, 114), from it 61 to 70 (98 to 101) |
+| 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
+| TCP on 5 GHz, 80 MHz, three rounds in turns | to the tablet 87 to 94 Mbit/s (closed firmware: 50, 50, 114), from it 61 to 70 (98 to 101), then still with 802.11n |
+| The same later, far from the router (weak signal), 802.11ac also for sending, in turns | from the tablet 81 to 84 Mbit/s (closed firmware: 74, with 802.11n only: 61), to it 46 to 53 (30) |
 | TCP on 2.4 GHz, far from the router, three rounds in turns; it varies a lot | to the tablet 34 to 100 Mbit/s, on average 61 (closed firmware: 3 to 90, 36), from it 27 to 38, 31 (1 to 29, 17) |
 | **Access point** (hotspot), WPA2 and open | works on 2.4 and 5 GHz with 20 and 40 MHz: beacons, answers to searches, clients that sleep, frames for everybody, up to 17 clients (tried with one); see [below](#hotspot) |
 | Connected and a hotspot at once (repeater) | works on the same channel. Tried on 2.4 GHz: a phone reaches router and internet through the tablet; the hotspot does not notice it when the tablet searches or connects again |
-| TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89 |
+| TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89; 80 MHz, 802.11ac: 79 and 82 |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
@@ -33,7 +34,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** sending with 80 MHz and the rates of 802.11ac (tried, nobody answers: see `HARDWARE.md`, "Not understood yet"); WDS (4-address frames), sending own frames in monitor mode (injection), roaming, Wi-Fi Direct, TDLS; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** WDS (4-address frames), roaming, Wi-Fi Direct, TDLS; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
 
 ## Devices with this chip
 
@@ -61,7 +62,7 @@ cmd wifi start-softap myname wpa2 mypassword -f 2437
 cmd wifi start-softap myname wpa2 mypassword -b 5 -w 40
 ```
 
-Channels on which radar has to be avoided (5260 to 5720 MHz) are refused. 802.11ac rates are only received, not sent.
+Channels on which radar has to be avoided (5260 to 5720 MHz) are refused.
 
 **A fault in Linux can stop the whole tablet.** The driver for the SDIO controller (`dw_mmc`) sometimes keeps back the last bytes of a transfer, depending on where the buffer lies in memory; then an interrupt comes 125,000 times a second and the
 kernel gives up after 45 s. It has nothing to do with the firmware, but so far we have only seen it with ours, as a hotspot: once every one or two starts on 5200 MHz. `kmod/piofix.c` corrects it in a running kernel; the correction for Linux itself is [here](https://github.com/alessandro-fontana/linux-exynos7870/pulls).

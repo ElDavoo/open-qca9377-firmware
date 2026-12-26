@@ -34,7 +34,7 @@ struct tx_part { uint32_t piece, next, length, w3, w4; };	/* one frame; length: 
 struct tx_piece { uint32_t data, length, next, w3; };		/* where its bytes are, at any address */
 void transmit_start(void);
 uint32_t transmit(const void *frame, uint32_t len, uint32_t rate, uint32_t *acknowledged);	/* waits; the number of attempts, 0: not sent */
-enum { RATE_HT = 0x80, RATE_VHT = 0xc0, RATE_SHORT = 0x100 };	/* | MCS; with the short guard interval */
+enum { RATE_HT = 0x80, RATE_VHT = 0xc0, RATE_SHORT = 0x100, RATE_LDPC = 0x200 };	/* | MCS; short guard interval; error correction, if the other side can do it */
 enum { WIDTH_20, WIDTH_40, WIDTH_80, WIDTHS };
 /* First rate[0] so often, then rate[1]. The hardware sends as wide as the channel is free at that moment, up to width */
 struct tx_plan { uint16_t rate[2]; uint8_t tries[2], width; };

@@ -7,7 +7,7 @@
 #include "transmit.h"
 void rom_delay(uint32_t), rom_pool(uint32_t, uint32_t, uint32_t);
 void radio_allowed(uint32_t, uint32_t);
-extern uint32_t no_power;
+extern uint32_t no_power, tx_queue;
 extern char bss_start[], bss_end[];
 __attribute__((section(".text.start"))) void start(void)
 {
@@ -26,7 +26,7 @@ static void write_seen(uint32_t a, uint32_t v) { uint32_t n = REG(0x418000); if 
 static uint32_t watch(void) { REG(0x418000) = 0; REG(0x408580) = REG(0x408584) = REG(0x408588) = (uint32_t)write_seen; return 1; }
 /* listens for so many ms: frames by type and subtype (32 + 32 counters), then: complete, checksum errors, strongest signal */
 static uint32_t heard[80], good[32], bad[32];		/* by rate: 0-15 OFDM, 16-31 CCK */
-static void rest(uint32_t us) { uint32_t from = cycles(); while (cycles() - from < us * 80) ; }		/* without touching a bus */
+static void stay(uint32_t us) { uint32_t from = cycles(); while (cycles() - from < us * 80) ; }		/* without touching a bus */
 static uint32_t listen(uint32_t ms)
 {
 	uint32_t n = 0;
@@ -34,7 +34,7 @@ static uint32_t listen(uint32_t ms)
 	for (uint32_t i = 0; i < 32; i++) good[i] = bad[i] = 0;
 	for (uint32_t t = 0; t < ms;) {
 		struct rx *r = receive_next();
-		if (!r) { rest(2000); t += 2; continue; }
+		if (!r) { stay(2000); t += 2; continue; }
 		uint32_t strength = r->radio_start[0] & 0xff;
 		n++;
 		(r->attention & 1u << 30 ? bad : good)[r->radio_start[5] & 0x1f]++;
@@ -77,7 +77,7 @@ static uint32_t timeline(uint32_t freq, uint32_t ms, uint32_t filter)
 	rom_memset(when, 0, sizeof when);
 	for (uint32_t t; (t = (get(0x1054) - start) / 1000) < ms;) {
 		struct rx *r = receive_next();
-		if (!r) { rest(500); continue; }
+		if (!r) { stay(500); continue; }
 		if (n < 256) when[n++] = t << 16 | r->attention >> 30 << 15 | (r->radio_start[0] & 0xff) << 7 | (r->head[0] >> 2 & 0x3f);
 		receive_done();
 	}
@@ -95,7 +95,7 @@ static uint32_t catch(uint32_t ms, uint32_t mask, uint32_t want)
 	return 0;
 }
 /* asks "which networks are here?" N times and counts the answers to us. asked: sent, never finished, last status, answers, their strongest signal, other good frames, first answer after us */
-static const uint8_t me[6] = { 0x02, 0x54, 0x35, 0x38, 0x35, 0x01 };		/* invented, locally administered */
+static uint8_t me[6] __attribute__((aligned(4))) = { 0x02, 0x54, 0x35, 0x38, 0x35, 0x01 };		/* invented, locally administered */
 static uint32_t asked[8];
 static uint32_t ask(uint32_t n, uint32_t rate, uint32_t power)
 {
@@ -112,7 +112,7 @@ static uint32_t ask(uint32_t n, uint32_t rate, uint32_t power)
 		asked[s ? 0 : 1]++; if (s) asked[2] = s;
 		while (get(0x1054) - from < 40000) {
 			struct rx *r = receive_next();
-			if (!r) { rest(100); continue; }
+			if (!r) { stay(100); continue; }
 			if (!(r->attention & 1u << 30)) {
 				uint32_t mine = r->head[0] == 0x50, strength = r->radio_start[0] & 0xff;
 				for (uint32_t k = 0; k < 6; k++) mine &= r->head[4 + k] == me[k];
@@ -253,6 +253,54 @@ static uint32_t series(uint32_t rate0, uint32_t tries0, uint32_t rate1, uint32_t
 	while (!(n = transmit_done(&ok))) ;
 	return n - 1;
 }
+/*
+ * Bundles of `frames` encrypted frames with sent_len bytes to the access point `near`, one series with one attempt. sent[]: answered | done << 16; what the MAC's counter of the time spent sending
+ * went up by, over all of them; computed microseconds of one; the last word of the last report; then the whole report.
+ */
+static uint32_t sent[4 + 32], sent_len = 1000;		/* bytes of each frame, up to 1600 */
+static uint32_t bundle(uint32_t rate, uint32_t width, uint32_t frames, uint32_t n, uint32_t rate_too, uint32_t start)
+{
+	static uint8_t f[8][1600] __attribute__((aligned(16)));
+	static struct tx_record record;
+	static uint32_t number;
+	struct tx_frame list[8];
+	struct tx_plan p;
+	struct tx_secret secret;
+	uint32_t ok, bytes = 0, symbols, from, air;
+	p.rate[0] = rate; p.rate[1] = rate_too; p.tries[0] = 1; p.tries[1] = !!rate_too; p.width = width;
+	secret.record = &record; secret.number = 1; secret.tid = 0;
+	rom_memset(f, 0, sizeof f); rom_memset(sent, 0, sizeof sent); rom_memset(&record, 0, sizeof record);
+	record.kind = KEY_CCMP << 16;
+	for (uint32_t i = 0; i < 6; i++) { record.to[i] = near[i / 4] >> i % 4 * 8; record.from[i] = me[i]; }
+	for (uint32_t i = 0; i < 16; i++) record.key[i] = i * 7;
+	if (start & 1) radio_address(me, record.to, 0, (const uint8_t *)"\377\377\377\377\377\377");
+	if (start & 3) transmit_start();
+	air = get(0x180ec);
+	for (uint32_t k = 0; k < n; k++) {
+		bytes = 0;
+		for (uint32_t i = 0; i < frames; i++, number++) {
+			f[i][0] = 8; f[i][1] = 1; f[i][22] = number << 4; f[i][23] = number >> 4;
+			for (uint32_t b = 0; b < 6; b++) { f[i][4 + b] = f[i][16 + b] = record.to[b]; f[i][10 + b] = me[b]; }
+			list[i].data = f[i]; list[i].len = sent_len; bytes += bundle_bytes(sent_len);
+		}
+		secret.number += frames;
+		transmit_bundle(list, frames, &p, &secret);
+		while (!transmit_done(&ok)) ;
+		sent[0] += report.status >> 31 << 16;
+		for (uint32_t i = 0; i < frames; i++) if (transmit_arrived((number - frames + i) & 0xfff)) { sent[0]++; break; }
+		for (from = get(0x1054); get(0x1054) - from < 2000;) while (receive_next()) receive_done();
+	}
+	sent[1] = get(0x180ec) - air; sent[2] = airtime(rate, width, bytes, &symbols); sent[3] = report.w28[3];
+	for (uint32_t i = 0; i < 32; i++) sent[4 + i] = ((uint32_t *)&report)[i];
+	return sent[0];
+}
+/* one bundle for each length: how long the transmitter really ran, in units of its counter */
+static uint16_t ran[400];
+static uint32_t lengths(uint32_t rate, uint32_t width, uint32_t from, uint32_t step, uint32_t n, uint32_t frames)
+{
+	for (uint32_t i = 0; i < n && i < 400; i++) { sent_len = from + i * step; bundle(rate, width, frames, 1, 0, 0); ran[i] = sent[1] | (sent[3 + 1 + 21] ? 0x8000 : 0); }
+	return n;
+}
 /* the time of every attempt with bit 0: acknowledged; at `moments`, n of them, pause in microseconds between two frames */
 static uint32_t moments[4096];
 static uint32_t rhythm(uint32_t rate, uint32_t power, uint32_t n, uint32_t pause)
@@ -367,7 +415,7 @@ static uint32_t beacons_of(uint32_t low, uint32_t high, uint32_t ms)
 	uint32_t from = get(0x1054), good = 0, bad = 0;
 	while (get(0x1054) - from < ms * 1000) {
 		struct rx *r = receive_next();
-		if (!r) { rest(200); continue; }
+		if (!r) { stay(200); continue; }
 		if (r->attention & 1u << 30) bad++;
 		else if (r->head[0] == 0x80 && *(uint32_t *)(r->head + 8) >> 16 == (low & 0xffff) && *(uint32_t *)(r->head + 12) == (low >> 16 | high << 16)) good++;
 		receive_done();
@@ -378,4 +426,4 @@ static uint32_t beacons_of(uint32_t low, uint32_t high, uint32_t ms)
 static struct channel lab_channel = { 2452, 2452, 0, 0, MODE_11G, 20, 0, 0, 40 };
 static uint16_t lab_result[2];
 /* keeps the linker from dropping what only the host calls */
-void *const keep[] __attribute__((used, section(".data.keep"))) = { resume, radio_allowed, beacons_of, hears, compare, bluetooth_share, bluetooth_flags, near, ab, rhythm, moments, beside, seen, series, everything, idle, gaps, noise, floors, noise_load, carrier_leak, ack, acked, &no_power, &lab_channel, lab_result, beacon, ask, asked, transmit_with, transmit_start, radio_tune, bluetooth_share, bluetooth_flags, radio_init, radio_channel, radio_calibrate, peek, poke, copy, area, watch, receive_start, receive_next, receive_done, listen, heard, good, bad, look, shots, catch, timeline, when };
+void *const keep[] __attribute__((used, section(".data.keep"))) = { resume, radio_allowed, beacons_of, hears, compare, bluetooth_share, bluetooth_flags, near, ab, me, &tx_queue, rhythm, moments, beside, seen, series, bundle, sent, &sent_len, lengths, ran, everything, idle, gaps, noise, floors, noise_load, carrier_leak, ack, acked, &no_power, &lab_channel, lab_result, beacon, ask, asked, transmit_with, transmit_start, radio_tune, bluetooth_share, bluetooth_flags, radio_init, radio_channel, radio_calibrate, peek, poke, copy, area, watch, receive_start, receive_next, receive_done, listen, heard, good, bad, look, shots, catch, timeline, when };
