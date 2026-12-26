@@ -760,6 +760,7 @@ static void skip(void)
 }
 enum { PATIENCE = 8 };
 uint32_t class_counts[CLASSES];
+enum { GATHER = 2000, FEW = 8 };					/* microseconds; frames */
 static void send_run(void)
 {
 	struct waiting *w = &waiting[first];
@@ -774,6 +775,7 @@ static void send_run(void)
 	bluetooth_divide(0);
 	set_aside(); skip();
 	static uint32_t ahead;						/* so often in a row somebody less important had to wait */
+	static uint32_t began, last;					/* when the last transmission began, and how many waited then */
 	for (uint32_t k = 0; k < 1 + CLASSES; k++) {			/* first those that cannot wait, then by class; but now and then the other way round, so that nobody starves */
 		uint32_t class = k ? rank[ahead < PATIENCE ? k - 1 : CLASSES - k] : 0;
 		for (uint32_t i = 0; i < count; i++) {
@@ -786,6 +788,10 @@ static void send_run(void)
 				l->bundles = l->token < 3 ? BUNDLES_NO : BUNDLES_REFUSED; l->sent = 0;
 			}
 			if (k) { uint32_t others = 0; for (uint32_t n = 0; n < count; n++) others |= !behind(n)->done && behind(n)->class != class; ahead = !others || ahead >= PATIENCE ? 0 : ahead + 1; }
+			/* After a pause a frame goes at once. While they keep coming, few wait a moment for more: each transmission has a price in time and battery that does not depend on its length */
+			if (w->secret && l->bundles == BUNDLES_YES && w->class != VOICE && !w->rounds && !w->urgent && count < FEW && last < FEW && get(CLOCK) - began < GATHER) return;
+			began = get(CLOCK);
+			last = count;						/* many: it is busy, and waiting would only cost speed */
 			class_counts[w->class]++;
 			begin(w, p);
 			return;

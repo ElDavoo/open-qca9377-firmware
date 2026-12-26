@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# usage: run.sh  - tests on the PC (needs gcc and OpenSSL; on NixOS both come from nix-shell)
+# usage: run.sh  - tests on the PC, about a minute (needs gcc and OpenSSL; on NixOS both come from nix-shell)
 cd "$(dirname "$(realpath "$0")")"; mkdir -p ../out/test
-B='gcc -O2 -Wall -Wextra -o ../out/test/ccmp ccmp.c ../fw/ccmp.c -lcrypto && ../out/test/ccmp && gcc -O2 -Wall -Wextra -fsanitize=address,undefined -o ../out/test/rekey rekey.c ../fw/rekey.c ../fw/ccmp.c -lcrypto && ../out/test/rekey'
-if echo '#include <openssl/evp.h>' | gcc -E - > /dev/null 2>&1; then sh -c "$B"; else nix-shell -p gcc openssl --run "$B"; fi
-sed -n '/^static void checksum/,/^}/p' ../fw/station.c > ../out/test/checksum.h; gcc -O2 -Wall -Wextra -o ../out/test/checksum checksum.c && ../out/test/checksum
-sed -n '/^\/\* bits per symbol/,/^void transmit_start/p' ../fw/transmit.c | sed '$d' > ../out/test/airtime.h; gcc -O2 -Wall -Wextra -o ../out/test/airtime airtime.c && ../out/test/airtime
-gcc -O2 -Wall -Wextra -fsanitize=address,undefined -o ../out/test/otp otp.c ../fw/calibrate.c && ../out/test/otp && P=../private/tablet && [ -f $P/otp.bin ] && ../out/test/otp $P/board.bin $P/otp.bin $P/board-calibrated.bin
-true
+O=../out/test; export CFLAGS="-O2 -Wall -Wextra" S="-fsanitize=address,undefined"
+ccmp() { gcc $CFLAGS -o $O/ccmp ccmp.c ../fw/ccmp.c -lcrypto && $O/ccmp; }
+rekey() { gcc $CFLAGS $S -o $O/rekey rekey.c ../fw/rekey.c ../fw/ccmp.c -lcrypto && $O/rekey; }
+checksum() { sed -n '/^static void checksum/,/^}/p' ../fw/station.c > $O/checksum.h; gcc $CFLAGS -o $O/checksum checksum.c && $O/checksum; }
+airtime() { sed -n '/^\/\* bits per symbol/,/^void transmit_start/p' ../fw/transmit.c | sed '$d' > $O/airtime.h; gcc $CFLAGS -o $O/airtime airtime.c && $O/airtime; }
+otp() { gcc $CFLAGS $S -o $O/otp otp.c ../fw/calibrate.c && $O/otp || return 1; P=../private/tablet; [ ! -f $P/otp.bin ] || $O/otp $P/board.bin $P/otp.bin $P/board-calibrated.bin; }
+if [ "$1" != inside ] && ! echo '#include <openssl/evp.h>' | gcc -E - > /dev/null 2>&1; then exec nix-shell -p gcc openssl --run "$PWD/run.sh inside"; fi
+# all at the same time; any that fails makes the whole fail
+for t in ccmp rekey checksum airtime otp; do { $t > $O/$t.log 2>&1; echo $? > $O/$t.exit; } & done; wait
+bad=0; for t in ccmp rekey checksum airtime otp; do cat $O/$t.log; [ "$(cat $O/$t.exit)" = 0 ] || { echo "FAILED: $t"; bad=1; }; done; exit $bad

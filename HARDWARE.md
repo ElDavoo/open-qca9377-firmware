@@ -518,7 +518,7 @@ wake `waiti 0`. Numbers:
 | 2-5 | MAC. 3: a frame has come. Which events count: `0x100a4` (0-9: a queue has sent, 10-13: a ring has a frame), pending in `0x10084`, cleared by writing 1; `0x10024` = 1 lets them through. A reset of the radio clears the mask |
 | 7 | mailbox: `0x805c` which (24-27 received, 28-31 sent), `0x8058` pending |
 | 8 | timers, pending in `0x844` (bit 5: the one below) |
-| 26, 29 | sleeping and waking of the whole chip in the closed firmware; not used by ours |
+| 26, 29 | the whole chip wakes up, wants to sleep, see below; not used by ours |
 | 30 | watchdog |
 | 31 | not the watchdog, as we thought at first: the closed firmware looks at the lowest two bits of `0x844` and goes on. Not used by ours |
 
@@ -527,6 +527,16 @@ the time, wait for two ticks, then clear and switch it on. Otherwise it still co
 
 **The radio** (MAC, baseband, analogue part): `0x941090` (3) sends it to sleep, (1) wakes it, which takes 0.12 ms. It keeps all registers, keys and rings. `0x102c` bit 2: asleep. The microsecond clock `0x1054` stands still meanwhile and is right
 again afterwards. Registers of the MAC must not be touched before it is awake.
+
+**The whole chip** can sleep, too, and here the closed firmware is still better: at the battery ours takes 16 to 20 mA more while nothing happens (tablet with a dark screen: Wi-Fi off 132 mA, closed firmware 132 without and 136 with a network, ours 152
+with both). What is known: when the processor waits in `waiti`, the radio sleeps and the host allows it (the driver does so 50 ms after its last access, bit 16 of the mailbox's chip control register), interrupt 29 asks. Its handler looks into `0x844`
+whether something else is pending (bits 0-15; 20 and 25-27 are only notes that stay until somebody deletes them), sets `0x124c` (bit 1 on, bit 3 off), writes 0 to `0x8d0` and says yes with bit 13 of `0xa14`. After waking up interrupt 26 comes: all ones
+to `0x8d0`, `0x124c` the other way round, bit 15 of `0xa14`. The ROM has the setup (`0x915f88`, 0 or 1) and both handlers. With 1 the MAC (`0x10000`-`0x18fff`) and the analogue part (`0x6000`, `0x7000`) lose their registers; the ROM saves and restores
+them (`0x93b1a8`, `0x93b218`) with four lists of 490, 7, 11 and 238 registers, which it wants first (`0x93b234`), otherwise it follows a pointer to nowhere. The saving has to happen before the radio sleeps.
+
+What we tried: (1) setup with 0 and the ROM's handlers, (2) setup with 1, the lists, our own handler for 29. Both run, all pings arrive, the chip asks 18 times per second and gets its yes, but interrupt 26 comes only 0.1 to 0.7 times per second: it
+hardly ever falls asleep, and nothing is saved at the battery. `0xb3c` bit 0 (ROM: `0x915f24`) has an influence; with `0x103c` bit 29, `0xb0c`, `0xab0` and `0x3a010` set as in the closed firmware it sleeps more often, but answers up to a second late.
+Something still holds it awake.
 
 **What it saves**, measured at the battery of the tablet with the screen off (4.1 V): the processor resting instead of looking all the time some 25 mA, the radio sleeping between the beacons some 50 to 100 mA; `t/current.sh` measures it.
 
@@ -546,6 +556,13 @@ either: we pass on those that have changed and every tenth.
 
 - `0x20000` = `0x1000`, `0x20004` = `0x3fc0001`, `0x20010` = `0x1549` (bit 2 is set while the original works): unknown block, switched on after the baseband.
 - Reading everything in `0x800`-`0xd00`, `0x1100`-`0x1400` and `0x5100`-`0x5140` blocks the bus afterwards. Which address does it is not known.
-- The calibration of the transmitter for 48 and 54 Mbit/s and HT (IQ and carrier leak): the hardware's own calibration finishes, but its results are implausible.
+- The calibration of the transmitter (IQ and carrier leak), which matters for the fastest rates: the hardware's own calibration finishes, but its results are implausible. What is known:
+  - The closed firmware (`0x9cffc0`) connects the transmitter to its own receiver, measures the carrier leak for each group of gain steps, then the IQ error with a test tone (`0x1a650` bits 12-21: `0x20`, or `0xa0` and `-0xa0`), then the same for the
+    receiver, and switches on each correction only if its measurement worked: carrier leak `0x1a2d8` bit 30, IQ `0x1a650` bit 31, receiver `0x19898` bit 8 (address `0x2400` in `0x19894`) and `0x198dc` bit 0.
+  - Carrier leak: values in `0x1a300`...; which one belongs to a gain step is in `0x1a2dc`, `0x1a2e0`, `0x1a2e4`, `0x1a2e8` (bit n of the four together: number for gain step n). The gain steps are at `0x500`... behind `0x1a7f0`/`0x1a7f4`, two in a word:
+    bits 0-3 number of the correction, 4-9 gain, and the same from bit 10 on.
+  - IQ: four tables of 16 values at `0x890`, `0x8d0`, `0x910`, `0x950` behind `0x19894`/`0x19898`, two signed numbers of 9 bits each. They can only be written and read back about 20 us after the baseband was stopped (`0x1a20c` = 0).
+  - Without `0x198dc` bit 0 the IQ correction destroys everything above the slowest rate, and the baseband only starts reliably with it after a pulse of bit 1 of `0x1a20c`. Then it does no harm any more, but the tables have no effect either, even with
+    large values. Something is still missing.
 - About 300 register values that the original sets differently from the ROM: most make no measurable difference.
 - Words 7, 8, 11, 12 and 56-63 of the send descriptor.

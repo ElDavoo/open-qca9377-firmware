@@ -9,7 +9,7 @@
 uint32_t mbox_frames = 1;
 #define FRAMES mbox_frames
 enum { ACS_FLAGS = 0x4008c0, SWAP_WANTED = 1, SWAP_AGREED = 1 << 16 };
-enum { BOXES = 4, RX = STATION_ROOM + 2, OTHER = 4, TX = 32, BLOCK = 256, BUNDLE = 15 };
+enum { BOXES = 4, RX = STATION_ROOM + 2, OTHER = 4, TX = 32, BLOCK = 256, BUNDLE = 15, GATHER = 2500, ENOUGH = 12, CLOCK = 0x1054 };	/* GATHER: microseconds */
 static struct desc rx[BOXES][RX], tx[TX + 1];
 static uint8_t rx_buf[RX][BUF] ALIGNED, rx_other[OTHER + 2][BUF] ALIGNED, tx_buf[TX + 1][BUF] ALIGNED;
 static uint32_t rx_at[BOXES], rx_first, tx_head, tx_ready, tx_tail;		/* tail...ready: with the hardware, ready...head: waiting */
@@ -75,10 +75,15 @@ void mbox_done(uint32_t box, uint32_t number)
  */
 void mbox_run(void)
 {
+	static uint32_t began, last;					/* when the last transfer began, and with how many messages */
 	uint32_t n, most, i;
 	barrier();
 	while (tx_tail != tx_ready && !(tx[tx_tail].ctl & DESC_OWN)) tx_tail = (tx_tail + 1) % (TX + 1);
 	if (tx_tail != tx_ready || tx_ready == tx_head || (held && tx_ready == held_from)) return;
+	/* After a pause a message goes at once. While many come they are collected for a moment: each transfer costs the host five interrupts, and the battery feels it */
+	n = (tx_head + TX + 1 - tx_ready) % (TX + 1);
+	if (mbox_bundles && get(CLOCK) - began < GATHER && n < ENOUGH && last < ENOUGH / 2) return;
+	began = get(CLOCK); last = n;
 	most = tx_len[tx_ready];
 	/* the driver gives all messages of a bundle to the endpoint of the first one (first byte). Those of endpoint 0 go alone: it only looks at the first whether there is more than credits */
 	uint32_t ep = *(uint8_t *)tx[tx_ready].buf;
