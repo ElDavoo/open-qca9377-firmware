@@ -33,6 +33,8 @@ enum { KEY_CCMP = 6, KEY_OPEN = 7 };
 struct tx_part { uint32_t piece, next, length, w3, w4; };	/* one frame; length: 0x0c03 << 16 | bytes; next: the next frame that is sent in one go */
 struct tx_piece { uint32_t data, length, next, w3; };		/* where its bytes are, at any address */
 void transmit_start(void);
+struct access { uint16_t least, most; uint8_t pause; uint16_t longest; };	/* random wait: up to least, after failures up to most slots, behind a pause of so many; longest transmission (us), 0: any. All 0: the usual */
+void transmit_access(const struct access *a);		/* for what is sent from now on */
 uint32_t transmit_heard(void);					/* after transmit_with(): somebody acknowledged */
 uint32_t transmit(const void *frame, uint32_t len, uint32_t rate, uint32_t *acknowledged);	/* waits; the number of attempts, 0: not sent */
 enum { RATE_HT = 0x80, RATE_VHT = 0xc0, RATE_SHORT = 0x100, RATE_LDPC = 0x200 };	/* | MCS; short guard interval; error correction, if the other side can do it */

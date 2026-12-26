@@ -27,9 +27,15 @@ struct { uint32_t bad, strength; } station_bad;				/* frames with a wrong checks
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
-static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
+static struct vdev { struct access access[4]; uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
-static struct peer { uint8_t unheard, on, vdev, mac[6], width, most; uint8_t bundles, token, sleeps, number, group_key; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window, gap; uint32_t skip, gap_at; uint32_t sent, flags, asked, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+/*
+ * Traffic classes: the 8 (16) of IEEE 802.11 in four groups with one number each. Each has its own sequence numbers and its own agreement about bundles. The driver of the host names one for every frame.
+ */
+enum { BEST_EFFORT, BACKGROUND, VIDEO, VOICE, CLASSES };
+static const uint8_t class_of[8] = { BEST_EFFORT, BACKGROUND, BACKGROUND, BEST_EFFORT, VIDEO, VIDEO, VOICE, VOICE }, tid_of[CLASSES] = { 0, 1, 5, 6 }, rank[CLASSES] = { VOICE, VIDEO, BEST_EFFORT, BACKGROUND };
+struct flow { uint8_t bundles, token; uint16_t next, window, gap; uint32_t skip, gap_at, asked, sent; };
+static struct peer { uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
@@ -74,6 +80,8 @@ static uint32_t slow_rate(const struct vdev *v, uint32_t what)
 	return rate != NO_RATE && (b || !(rate & 0x40)) ? rate : b ? RATE_1M : RATE_6M;
 }
 uint32_t station_slow(uint32_t id) { return slow_rate(&vdevs[id < VDEVS ? id : 0], VDEV_SLOW); }
+/* how long to wait before sending, and how long at most to send at a time (microseconds; 0: no limit). which: as in the driver's command: normal, background, video, voice */
+void vdev_access(uint32_t id, uint32_t which, const struct access *a) { if (id < VDEVS && which < 4) vdevs[id].access[which] = *a; }
 void vdev_delete(uint32_t id) { if (id < VDEVS) { ap_down(id); vdevs[id].on = vdevs[id].mhz = 0; } }
 static struct vdev *client(void) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].up && vdevs[i].type == TYPE_STATION) return &vdevs[i]; return 0; }
 static struct vdev *vdev_of(const uint8_t *mac) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && same(vdevs[i].mac, mac)) return &vdevs[i]; return 0; }
@@ -343,7 +351,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
 enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, LONGEST_SHARED = 1500, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
-static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group; } waiting[WAITING];
+static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group, class; } waiting[WAITING];
 /*
  * Frames for stations that sleep, and those for everybody if one of them does, are copied to here, so that the others do not have to wait. The host gets its place back at once. `order` is the
  * order in which they came; the numbers in the frames follow it.
@@ -367,23 +375,25 @@ static struct waiting *enqueue(uint32_t vdev, struct peer *p, uint8_t *frame, ui
 }
 static void number(uint8_t *f, uint32_t n) { f[22] = n << 4 | (f[22] & 0xf); f[23] = n >> 4; }
 /* "May I send you bundles?" Behind it nothing is sent to this station until the answer or ANSWER_TIME */
-static void ask(struct peer *p)
+static void ask(struct peer *p, uint32_t class)
 {
-	static uint8_t f[52] __attribute__((aligned(4)));
+	static struct { uint8_t busy, room[3], f[52]; } request ALIGNED;
+	struct flow *l = &p->flow[class];
+	uint8_t *f = request.f;
 	struct vdev *v = &vdevs[p->vdev];
 	uint8_t *b = f + 24;
 	uint32_t len = 33;
-	if (!room()) return;
-	rom_memset(f, 0, sizeof f);
+	if (request.busy || !room()) return;
+	rom_memset(f, 0, sizeof request.f);
 	f[0] = 0xd0; copy(f + 4, p->mac, 6); copy(f + 10, v->mac, 6); copy(f + 16, v->bssid, 6); number(f, p->next++);
 	if (p->flags & PEER_MFP) b += CCMP_HEADER;
-	b[0] = 3; b[1] = 0; b[2] = ++p->token;				/* block acknowledgement, request */
-	b[3] = 2; b[4] = 64 >> 2;					/* at once, traffic class 0, 64 frames; no time limit */
-	b[7] = p->next_qos << 4; b[8] = p->next_qos >> 4;		/* from this number on */
+	b[0] = 3; b[1] = 0; b[2] = ++l->token;				/* block acknowledgement, request */
+	b[3] = 2 | tid_of[class] << 2; b[4] = 64 >> 2;			/* at once, 64 frames; no time limit */
+	b[7] = l->next << 4; b[8] = l->next >> 4;		/* from this number on */
 	if (p->flags & PEER_MFP) { ccmp_encrypt(&p->pair.aes, f, 24, 9, ++p->pair.sent, 0); len += CCMP_HEADER + CCMP_MIC; }
-	enqueue(p->vdev, p, f, len, 0, OURS);
-	count++;
-	p->bundles = BUNDLES_ASKED; p->asked = get(CLOCK); bundle_counts.asked++;
+	struct waiting *w = enqueue(p->vdev, p, f, len, 0, OURS);
+	w->flag = &request.busy; w->class = VOICE; count++; request.busy = 1;
+	l->bundles = BUNDLES_ASKED; l->asked = get(CLOCK); bundle_counts.asked++;
 }
 /* the answer or the end; 1: was meant for us, not for Linux, which looks after the bundles in the other direction */
 static uint32_t bundles_action(struct peer *p, const uint8_t *f, uint32_t len)
@@ -394,29 +404,31 @@ static uint32_t bundles_action(struct peer *p, const uint8_t *f, uint32_t len)
 	if (hidden) { b += CCMP_HEADER; len -= CCMP_HEADER + CCMP_MIC; }
 	if (len < 24 + 6 || b[0] != 3) return 0;
 	if (b[1] == 1 && len >= 24 + 9) {
-		if (p->bundles != BUNDLES_ASKED || b[2] != p->token) return 1;
-		p->window = b[6] << 2 | b[5] >> 6;
-		if (b[3] | b[4]) { p->bundles = BUNDLES_REFUSED; bundle_counts.refused++; }
-		else { p->bundles = BUNDLES_YES; bundle_counts.agreed++; if (!p->window || p->window > 64) p->window = 64; }
+		struct flow *l = &p->flow[class_of[b[5] >> 2 & 7]];
+		if (l->bundles != BUNDLES_ASKED || b[2] != l->token) return 1;
+		l->window = b[6] << 2 | b[5] >> 6;
+		if (b[3] | b[4]) { l->bundles = BUNDLES_REFUSED; bundle_counts.refused++; }
+		else { l->bundles = BUNDLES_YES; bundle_counts.agreed++; if (!l->window || l->window > 64) l->window = 64; }
 		return 1;
 	}
-	if (b[1] == 2 && !(b[3] & 8)) { if (p->bundles == BUNDLES_YES) p->bundles = BUNDLES_NO; return 1; }
+	if (b[1] == 2 && !(b[3] & 8)) { struct flow *l = &p->flow[class_of[b[3] >> 4 & 7]]; if (l->bundles == BUNDLES_YES) l->bundles = BUNDLES_NO; return 1; }
 	return 0;
 }
-uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t plain, uint32_t check, uint32_t id, uint32_t box)
+uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t tid, uint32_t plain, uint32_t check, uint32_t id, uint32_t box)
 {
 	static uint16_t others;				/* sequence numbers of frames to stations we do not know */
 	struct waiting *w;
 	struct peer *p = peer_of(frame + 4);
-	uint32_t data = (frame[0] & KIND) == DATA, head = 24, secret;
+	uint32_t data = (frame[0] & KIND) == DATA, head = 24, secret, class = tid < 8 ? class_of[tid] : BEST_EFFORT;
 	if (vdev >= VDEVS || !vdevs[vdev].on || !vdevs[vdev].mhz || len < head || len > LONGEST || !room()) return 1;
 	if (frame[4] & 1 && vdevs[vdev].type == TYPE_AP) p = peer_of(vdevs[vdev].mac);	/* it has the keys for everybody */
 	if (data && check) checksum(frame + head, len - head);
 	const struct key *k = !p ? 0 : frame[4] & 1 ? &p->group[p->group_key] : &p->pair;
 	secret = data && k && k->on && !plain;
 	if (secret && !(frame[4] & 1) && p->flags & PEER_QOS) {				/* the hardware encrypts. These have their own sequence numbers, without gaps */
-		if (p->bundles == BUNDLES_NO && p->flags & PEER_HT && p->sent > 16) ask(p);
-		number(frame, p->next_qos++);
+		struct flow *l = &p->flow[class];
+		if (l->bundles == BUNDLES_NO && class != VOICE && p->flags & PEER_HT && ++l->sent > 16) ask(p, class);	/* voice is little and does not wait for others */
+		number(frame, l->next++);
 		frame[1] |= PROTECTED;
 		w = enqueue(vdev, p, frame, len, id, box);
 		w->secret = 1; w->packet = ++p->pair.sent;
@@ -433,8 +445,9 @@ uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t plai
 			ccmp_encrypt(&p->pair.aes, frame, head, len - head - CCMP_HEADER - CCMP_MIC, ++p->pair.sent, 0);
 			station_counts.hidden++;
 		}
-		enqueue(vdev, p, frame, len, id, box);
+		w = enqueue(vdev, p, frame, len, id, box);
 	}
+	w->class = data ? class : VOICE;
 	count++;
 	return 0;
 }
@@ -592,7 +605,7 @@ uint32_t station_say(uint32_t vdev, const uint8_t *to, uint8_t *f, uint32_t len,
 	if (vdev >= VDEVS) return 0;
 	f[0] = DATA; f[1] = TO_AP;
 	copy(f + 4, vdevs[vdev].bssid, 6); copy(f + 10, vdevs[vdev].mac, 6); copy(f + 16, to, 6);
-	if (station_send(vdev, f, len, 0, 0, 0, OURS)) return 0;
+	if (station_send(vdev, f, len, 0, 0, 0, 0, OURS)) return 0;
 	*busy = 1; behind(count - 1)->flag = busy;
 	return 1;
 }
@@ -619,7 +632,8 @@ static void begin(struct waiting *w, struct peer *p)
 	struct tx_plan plan;
 	struct tx_frame frames[TX_MOST];
 	struct tx_secret secret;
-	uint32_t bundle = w->secret && p->bundles == BUNDLES_YES, vht = p && is_vht_peer(p), shared = bluetooth_active(), most = shared ? LONGEST_SHARED : LONGEST_TIME, limit = most, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
+	const struct access *access = &vdevs[w->vdev].access[w->class];
+	uint32_t bundle = w->secret && p->flow[w->class].bundles == BUNDLES_YES, vht = p && is_vht_peer(p), shared = bluetooth_active(), most = shared ? LONGEST_SHARED : access->longest && access->longest < LONGEST_TIME ? access->longest : LONGEST_TIME, limit = most, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
 	plan.width = WIDTH_20; w->a = w->b = NO_RATE;
 	if (w->data && vht && !bundle) { p->sent++; plan.rate[0] = RATE_24M; plan.rate[1] = RATE_6M; plan.tries[0] = 4; plan.tries[1] = 3; }	/* VHT only exists as a bundle */
 	else if (w->data && p && !w->group) {
@@ -637,7 +651,8 @@ static void begin(struct waiting *w, struct peer *p)
 		plan.rate[0] = plan.rate[1] = slow_rate(&vdevs[w->vdev], !w->data ? VDEV_SLOW : (w->frame[4] & w->frame[5] & w->frame[6]) == 0xff ? VDEV_ALL : VDEV_GROUP);
 		plan.tries[0] = 1; plan.tries[1] = 0;
 	} else { plan.rate[0] = RATE_6M; plan.rate[1] = slow_rate(&vdevs[w->vdev], VDEV_SLOW); plan.tries[0] = 4; plan.tries[1] = 3; }
-	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = 0; }
+	if (w->secret) { secret.record = &p->pair.record; secret.number = w->packet; secret.tid = tid_of[w->class]; }
+	transmit_access(access);
 	SHARE(idle);
 	flying = plan.tries[0]; flight_n = 0;
 	power_active();
@@ -646,10 +661,10 @@ static void begin(struct waiting *w, struct peer *p)
 		if (x->done) continue;
 		if (x != w) {
 			if (!bundle || flight_n == TX_MOST) break;
-			if (x->peer != w->peer || x->group) continue;		/* for others */
+			if (x->peer != w->peer || x->group || x->class != w->class) continue;		/* for others */
 			if (!x->secret) break;
 			bytes += bundle_bytes(x->len);
-			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->window) break;
+			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window) break;
 		} else bytes += bundle_bytes(x->len);
 		if (x->rounds++) x->frame[1] |= AGAIN;
 		frames[flight_n].data = x->frame; frames[flight_n].len = x->len;
@@ -675,7 +690,8 @@ static uint32_t landed(void)
 #ifdef EXPERIMENT
 	station_share.second += n > flying;
 #endif
-	bundle = w->secret && p && p->bundles == BUNDLES_YES;
+	struct flow *l = p ? &p->flow[w->class] : 0;
+	bundle = w->secret && p && l->bundles == BUNDLES_YES;
 	if (bundle) sent = transmit_carried(n > flying, flight_n);
 	for (uint32_t i = sent; i < flight_n; i++) {			/* was not on the air: this round does not count */
 		struct waiting *x = &waiting[flight[i]];
@@ -688,8 +704,8 @@ static uint32_t landed(void)
 		if (good || x->frame[4] & 1) finished(x, 0);
 		else if (x->urgent && x->rounds >= 2 && p && p->sleeps) x->urgent = 0;		/* sleeps again: waits for the next time */
 		else if (x->rounds >= (sent > 1 || bundle ? BUNDLE_ROUNDS : ROUNDS)) {
-			if (x->frame[0] == 0x84 && p) { p->skip = 1; p->gap = x->frame[18] >> 4 | x->frame[19] << 4; p->gap_at = get(CLOCK) + 10000; }
-			if (bundle) { p->skip = 1; p->gap = ((x->frame[22] >> 4 | x->frame[23] << 4) + 1) & 0xfff; p->gap_at = get(CLOCK); }
+			if (x->frame[0] == 0x84 && p) { l->skip = 1; l->gap = x->frame[18] >> 4 | x->frame[19] << 4; l->gap_at = get(CLOCK) + 10000; }
+			if (bundle) { l->skip = 1; l->gap = ((x->frame[22] >> 4 | x->frame[23] << 4) + 1) & 0xfff; l->gap_at = get(CLOCK); }
 			bundle_counts.dropped++; finished(x, 2);
 		}
 	}
@@ -710,25 +726,29 @@ static void skip(void)
 {
 	static struct { uint8_t busy, room[3], f[24]; } request ALIGNED;
 	if (request.busy || !room()) return;
-	for (uint32_t k = 0; k < PEERS; k++) {
-		struct peer *p = &peers[k];
-		uint32_t from = p->next_qos & 0xfff;
-		if (!p->on || !p->skip || (int32_t)(get(CLOCK) - p->gap_at) < 0) continue;
-		if (p->bundles != BUNDLES_YES) { p->skip = 0; continue; }
+	for (uint32_t k = 0; k < PEERS * CLASSES; k++) {
+		struct peer *p = &peers[k / CLASSES];
+		uint32_t class = k % CLASSES;
+		struct flow *l = &p->flow[class];
+		uint32_t from = l->next & 0xfff;
+		if (!p->on || !l->skip || (int32_t)(get(CLOCK) - l->gap_at) < 0) continue;
+		if (l->bundles != BUNDLES_YES) { l->skip = 0; continue; }
 		for (uint32_t i = 0; i < count; i++) {
 			struct waiting *x = behind(i);
-			if (!x->done && x->secret && !x->group && peer_for(x) == p) { from = x->frame[22] >> 4 | x->frame[23] << 4; break; }
+			if (!x->done && x->secret && !x->group && x->class == class && peer_for(x) == p) { from = x->frame[22] >> 4 | x->frame[23] << 4; break; }
 		}
-		if ((from - p->gap) & 0x800) continue;
+		if ((from - l->gap) & 0x800) continue;
 		rom_memset(request.f, 0, sizeof request.f);
 		request.f[0] = 0x84; copy(request.f + 4, p->mac, 6); copy(request.f + 10, vdevs[p->vdev].mac, 6);
-		request.f[16] = 4; request.f[18] = from << 4; request.f[19] = from >> 4;		/* with a bit for each frame, traffic class 0 */
+		request.f[16] = 4; request.f[17] = tid_of[class] << 4; request.f[18] = from << 4; request.f[19] = from >> 4;		/* with a bit for each frame */
 		struct waiting *w = enqueue(p->vdev, p, request.f, 20, 0, OURS);
-		w->flag = &request.busy; w->urgent = 1; count++;
-		request.busy = 1; p->skip = 0; bundle_counts.skipped++;
+		w->flag = &request.busy; w->urgent = 1; w->class = class; count++;
+		request.busy = 1; l->skip = 0; bundle_counts.skipped++;
 		return;
 	}
 }
+enum { PATIENCE = 8 };
+uint32_t class_counts[CLASSES];
 static void send_run(void)
 {
 	struct waiting *w = &waiting[first];
@@ -742,16 +762,23 @@ static void send_run(void)
 	if (!count) return;
 	bluetooth_divide(0);
 	set_aside(); skip();
-	for (uint32_t i = 0; i < 2 * count; i++) {			/* first those that cannot wait */
-		w = behind(i % count); p = peer_for(w);
-		if (w->done || (i < count && !w->urgent)) continue;
-		if (w->secret && !(p && p->pair.on)) { finished(w, 1); return; }	/* the key is gone: never send it in the clear */
-		if (w->secret && p->bundles == BUNDLES_ASKED) {
-			if (get(CLOCK) - p->asked < ANSWER_TIME) continue;
-			p->bundles = p->token < 3 ? BUNDLES_NO : BUNDLES_REFUSED;
+	static uint32_t ahead;						/* so often in a row somebody less important had to wait */
+	for (uint32_t k = 0; k < 1 + CLASSES; k++) {			/* first those that cannot wait, then by class; but now and then the other way round, so that nobody starves */
+		uint32_t class = k ? rank[ahead < PATIENCE ? k - 1 : CLASSES - k] : 0;
+		for (uint32_t i = 0; i < count; i++) {
+			w = behind(i); p = peer_for(w);
+			if (w->done || (k ? w->class != class : !w->urgent)) continue;
+			if (w->secret && !(p && p->pair.on)) { finished(w, 1); return; }	/* the key is gone: never send it in the clear */
+			struct flow *l = p ? &p->flow[w->class] : 0;
+			if (w->secret && l->bundles == BUNDLES_ASKED) {
+				if (get(CLOCK) - l->asked < ANSWER_TIME) continue;
+				l->bundles = l->token < 3 ? BUNDLES_NO : BUNDLES_REFUSED; l->sent = 0;
+			}
+			if (k) { uint32_t others = 0; for (uint32_t n = 0; n < count; n++) others |= !behind(n)->done && behind(n)->class != class; ahead = !others || ahead >= PATIENCE ? 0 : ahead + 1; }
+			class_counts[w->class]++;
+			begin(w, p);
+			return;
 		}
-		begin(w, p);
-		return;
 	}
 }
 /* until the hardware has finished; all: whatever waits is thrown away */

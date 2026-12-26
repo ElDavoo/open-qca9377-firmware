@@ -6,7 +6,7 @@ usage: image.py list FILE                       - elements and segments
        image.py sgmt PROGRAM.elf OUT            - image for the ROM's loader (command "lz" of lab/wl)
        image.py symbol PROGRAM.elf NAME...      - addresses
        image.py add FILE PROGRAM.elf OUT        - an ath10k firmware file with the program added, which becomes the entry point
-       image.py replace FILE PROGRAM.elf OUT    - an ath10k firmware file with our program instead of the firmware"""
+       image.py replace FILE PROGRAM.elf OUT [OTP.elf] - an ath10k firmware file with our program instead of the firmware, and the one that runs before it"""
 import os, struct, sys
 
 IE = {0: 'version', 1: 'timestamp', 2: 'features', 3: 'fw', 4: 'otp', 5: 'wmi', 6: 'htt', 7: 'swap'}
@@ -89,8 +89,10 @@ if __name__ == '__main__':
         sys.exit()
     if sys.argv[1] == 'replace':
         entry, parts, sym = elf(open(sys.argv[3], 'rb').read())
+        first = elf(open(sys.argv[5], 'rb').read()) if len(sys.argv) > 5 else None
         def ours(name, d):
             if name == 'fw': return sgmt(entry, parts)
+            if name == 'otp' and first: return sgmt(*first[:2])
             if name == 'version': return b'open-qca9377-firmware\0'        # the driver shows it in the log
             if name == 'features': return bytes([d[0], d[1] | 1 << 10 - 8])    # raw-mode: we take frames from monitor interfaces
             return d

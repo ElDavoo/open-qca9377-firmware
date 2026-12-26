@@ -12,6 +12,7 @@ uint32_t tx_queue = 5;					/* the lab tries others */
 #else
 enum { QUEUE = 5 };
 #endif
+enum { USUAL_ACCESS = 3 << 20 | 1023 << 10 | 15 };
 enum { BEACONS = 9, BEACON_MODE = 0x18a2, BEACON_ACCESS = 1 << 20, BEACON_PAUSE = 0x03250000, BEACON_HOW = 0xc10060, WITH_TIME = 0x1000040 };
 struct tx descriptor __attribute__((aligned(256)));		/* to their size: see struct desc in hw.h */
 struct tx_report report __attribute__((aligned(128)));
@@ -48,6 +49,7 @@ uint32_t airtime(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbol
 	if (is_vht(rate) && rate & RATE_LDPC) n += one_more(n, rate, width);
 	return head + (rate & RATE_SHORT ? (18 * n + 4) / 5 : 4 * n);
 }
+static uint32_t access_now;
 void transmit_start(void)
 {
 	put(ANSWER_POWER, radio_power(RATE_1M) << 24 | 0x3f << 16 | radio_power(RATE_24M) << 8 | radio_power(RATE_1M));	/* acknowledgements */
@@ -56,10 +58,15 @@ void transmit_start(void)
 	 * Waits 3 slots + a random number up to 15, twice as many after each failure, up to 1023. The growing is a separate switch (as in ath9k), and without it all
 	 * eight attempts are over within 2 ms: whatever disturbed the first one, somebody we do not hear, disturbs them all.
 	 */
-	put(QUEUE_ACCESS + 4 * QUEUE, 3 << 20 | 1023 << 10 | 15);
+	put(QUEUE_ACCESS + 4 * QUEUE, access_now = USUAL_ACCESS);
 	put(QUEUE_PAUSE + 4 * QUEUE, 0x01001002);
 	put(QUEUE_RETRY + 4 * QUEUE, 0x8200a);
 	put(QUEUE_MODE + 4 * QUEUE, 0xa00);
+}
+void transmit_access(const struct access *a)
+{
+	uint32_t v = a->most ? (uint32_t)a->pause << 20 | a->most << 10 | a->least : USUAL_ACCESS;
+	if (v != access_now) put(QUEUE_ACCESS + 4 * QUEUE, access_now = v);
 }
 static uint32_t begun;
 static uint8_t carried[2][WIDTHS];			/* frames in each entry of the descriptor */

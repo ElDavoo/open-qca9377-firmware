@@ -2,6 +2,7 @@
 /* WMI, commands of the host and our events: u32 number, then tagged parts: u16 length, u16 tag, contents */
 #include "fw.h"
 #include "station.h"
+#include "transmit.h"
 #include "ap.h"
 #include "wake.h"
 enum { EV_ROAM = 0xb001, NO_BEACONS = 2, INACTIVE = 3 };
@@ -11,7 +12,8 @@ enum { EV_WOKEN = 0x13001, EV_NEW_KEY = 0x19001, EV_FOUND = 0x18001, TAG_WOKEN =
 enum { CMD_WAKE_PATTERN = 0x13001, CMD_WAKE_EVENTS = 0x13003, CMD_SLEEP, CMD_AWAKE, CMD_ADDRESSES = 0x17001, CMD_KEYS = 0x19001, KEYS_ON = 1 << 24, KEYS_OFF = 1 << 25, KEYS_STATUS = 1 << 26, CMD_SEEK = 0x18001, SEEK_BEGINS = 2, ROUTER_PATTERN = 6, LISTEN = 4 };
 enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001, EV_PARTNER = 0x20001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
-	CMD_BEACON = 0x7003, CMD_ANSWER = 0x7007, CMD_VDEV_DOWN = 0x5007, CMD_VDEV_PARAM, CMD_KEY, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
+	CMD_BEACON = 0x7003, CMD_ANSWER = 0x7007, CMD_VDEV_DOWN = 0x5007, CMD_VDEV_PARAM, CMD_KEY, CMD_ACCESS = 0x500d, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
+_Static_assert(CMD_VDEV_STOP == 0x5006 && CMD_VDEV_PARAM == 0x5008 && CMD_KEY == 0x5009 && CMD_PEER_DELETE == 0x6002, "numbers that follow from the order");
 enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_ARRAY_FIXED = 19, TAG_CHANNEL_INFO = 38, TAG_CHANNEL = 80, TAG_SERVICES_TOO = 559, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36, TAG_PARTNER = 202,
 	TAG_ROAM = 48, TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
@@ -220,6 +222,11 @@ void wmi_receive(uint8_t *m, uint32_t len)
 	case CMD_CHANNELS: channels(m + 4, end); break;
 	case CMD_VDEV_STOP: scan_stop(); vdev_stop(get32(c)); answer(EV_STOPPED, TAG_STOPPED, get32(c), 0, 0, 0); break;
 	case CMD_VDEV_UP: vdev_up(get32(c), get32(c + 4), c + 8); break;
+	case CMD_ACCESS: for (uint32_t i = 0; i < 4; i++) {		/* per class: -, least, most, pause, longest, two flags */
+		const uint8_t *a = c + 4 + 28 * i;
+		struct access x = { .least = get32(a + 4) & 1023, .most = get32(a + 8) & 1023, .pause = get32(a + 12) & 0xff, .longest = get32(a + 16) };
+		if (end - c >= 4 + 4 * 28) vdev_access(get32(c), i, &x);
+	} break;
 	case CMD_VDEV_DOWN: vdev_down(get32(c)); break;
 	case CMD_KEY: install_key(c, end); break;
 	case CMD_VDEV_PARAM: { uint32_t what = get32(c + 4); if (what == LISTEN) power_every(get32(c + 8)); if (what == VDEV_SLOW || what == VDEV_ALL || what == VDEV_GROUP) vdev_rate(get32(c), what, get32(c + 8)); break; }

@@ -27,6 +27,8 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | **Bluetooth at the same time** | one antenna for both. While the tablet sends at full speed on 2.4 GHz, Bluetooth connects as fast and answers as evenly as with the vendor's firmware, and Wi-Fi keeps 14 to 24 Mbit/s instead of 2 to 4. On 5 GHz they do not disturb each other. Not tested with sound |
 | **Wi-Fi Direct** (P2P) | found by others and finds them, agrees with a phone on a group (WPS); as its host 40 and 38 Mbit/s on 2.4 GHz with a phone, while connected to the router on the same channel. Without power saving for the group (NoA) |
 | **Direct links** (TDLS) | two devices of the same network talk without the detour through the access point: with a phone 97 to 101 Mbit/s to the tablet instead of 53 to 76, and as fast as before (45 to 56) in the other direction. Ended when the partner does not answer any more |
+| Staying connected | one hour in a WPA2 network on 5 GHz: 361 of 361 checks connected, 1802 of 1805 pings (version of 26 December, before the next line) |
+| **Traffic classes** (WMM: voice, video, normal, background) | works, each with its own bundles. Pings while the tablet sends at full speed: voice 8 ms, video 9, normal 12, background 17, at most 35; before 22 to 26 ms for all, at most 172. **Open point:** with pings of all four classes at once TCP reached 60 to 67 Mbit/s instead of 85 (three measurements in all); without them it is as fast as before |
 | Roaming | between the two bands of a router, 8 of 8 times, up to 0.4 s without connection; Android decides when |
 | **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
@@ -48,7 +50,7 @@ the same chip with another way to the host, which would have to be written. QCA6
 
 ## Build and use
 
-You need the closed file of your device. The build takes two things from it that are not in this repository: tables with settings for this revision of the chip, and the small program that reads the calibration out of the chip, which is not replaced yet.
+You need the closed file of your device. The build takes one thing from it that is not in this repository: tables with settings for this revision of the chip. The small program that reads the calibration out of the chip is open now, too (`fw/otp.c`; `OTP=original` keeps the closed one). Unlike the original it never writes the chip's one-time memory.
 
 ```sh
 nix-build toolchain.nix -o out/toolchain        # GCC and binutils for Xtensa, or your own with CROSS=prefix, see fw/build.sh
@@ -115,6 +117,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/offset.c` | constant voltage of the receiver |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
 | `fw/scan.c` | searching |
+| `fw/otp.c`, `calibrate.c` | the program that runs before: calibration of this chip from its one-time memory |
 | `fw/ccmp.c` | encryption in software, for what the hardware does not do |
 
 **[`HARDWARE.md`](HARDWARE.md) describes the chip**: memory, mailboxes, descriptors, registers, encryption, traps. There is no public data sheet.

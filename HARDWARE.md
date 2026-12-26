@@ -61,10 +61,31 @@ Reading `0x198e4`-`0x19bfc` gives echoes, reading from `0xd5c0` on blocks the wi
 ## Starting
 
 The boot loader in the ROM speaks BMI (`bmi.c` of ath10k). The file for the driver is a container; the part with the program consists of segments with an address each, compressed or not.
-`scripts/image.py` takes one apart and puts ours in. The host first runs a small program ("otp") that copies the calibration of this very chip out of its one-time memory; that part is
-still the closed one.
+`scripts/image.py` takes one apart and puts ours in. The host first runs a small program ("otp") that puts the calibration of this very chip into the board data, see "One-time memory".
 
 Resets, `0x1000`: bit 6 the analogue part, bit 7 the exchange with Bluetooth. The bits are cleared to release it.
+
+## One-time memory
+
+1536 bytes in three banks of 512. A byte is read as a word: `0x24800 + 4 * n`, `0x25000 + 4 * n`, `0x25800 + 4 * n`. For reading, `0xabc` bit 1 switches the supply on (the second bank has none, the third has bit 11), and `0xac0`
+bit 0 says when it is there. **Writing** needs `0xabc` bit 0 and `0x24000` bit 0 and cannot be undone; nothing here does it. The ROM copies everything to RAM when it starts (`0x4045d0`; pointer at `0x404584`, 0: no copy) and has
+a function to read (offset, buffer, length; 0 = good) in its table: `[[0x404580] + 12]`.
+
+What the closed "otp" program (25 KB, most of it templates of board data) does with it:
+
+- **It writes the one-time memory, too.** With bit 0 of byte `0x1fa4` of the board data it burns the bytes `0x1fa5`, `0x1fa6` into the places 3 and 5 if both are empty, with bit 1 the bytes `0x1fa7`-`0x1fa9` into 12, 45, 46 if 45 and 46 are.
+  The board file of the SM-T585 has both bits set, and its chip holds just these values.
+- **Crystal.** Two capacitors, a signed byte each. Three generations of places: byte 10 and 9, if 10 is not 0 and byte 1 has bit 2; else 9 for both, if it is not 0 and byte 1 has bit 3; else 5 and 3, if one is not 0. The first goes to byte `0x40` of the
+  board data and the second to `0x41`, as `(value + 110) & 0x7f`; bit 6 of byte `0x11` is cleared.
+- **Thermometer.** 13 bytes from `0x1bf`, a row of bits, lowest first: 10, 10, 9, 9 bits: `x0`-`x3`, 8 bits `e`, 9 bits `f`, 9 bits `g`; from bit 64 on another `x0`-`x3`. All 0 in the first three bytes: nothing measured; the second set counts if
+  one of its first three bytes is not 0. If `x0 != x1` and `x2 != x3`:
+  gain `= ((x0 - x1) << 17) / ((x2 - x3) * 700)`, offset `= ((x2 - x3) * ((x1 - 500) * 1024 + 0x57544) / ((x0 - x1) << 10) - x3) / 2`, all with signs and rounded towards 0. 16 bits of gain and 8 of offset go to `0x1f0c` (second set: `0x1f10`), and
+  `f | g << 9 | e << 18` to `0x1f14` (`g` only with a second set). If byte `0x89` is 0 and bit 0 of byte `0x1f13` is set, `0x89` becomes `0xbd`.
+- **Kind of chip**, byte `0x24` of the board data: 17 if `0x8f0 >> 18` is 14 or byte `0x15` has bit 6, else 49 if byte `0x156` has bit 0, else as it was.
+- **Changes of the board data** from place `0x200` on, a packed stream relative to one of eight templates. The SM-T585 has none (all 0), so this is not described any further.
+- Asked with the parameter 16, it answers with the number of the board: bytes 41 and 42, `<< 8`; 0: none.
+
+Of the 8124 bytes of the SM-T585's board data 8 change: crystal and thermometer. A model of the above gives the same as the closed program, byte by byte.
 
 ## Mailboxes, the way to the host
 
@@ -278,6 +299,19 @@ was lost, now one in a thousand.
 
 Slow is not safe: with interference that we do not hear, 6 Mbit/s loses more than 24, because the frame is longer on the air. So the rate is chosen by what was acknowledged, not by falling
 back to slower ones.
+
+### Traffic classes (WMM)
+
+Every frame of a station with 802.11e has a class (TID 0-15) in its QoS field, and four groups of them wait differently long before sending: background (1, 2), best effort (0, 3), video (4, 5), voice (6, 7).
+
+- The driver names the class of each frame: bits 6-10 of the flags in the HTT description (word `m[1]`), 16 and above: none.
+- Command `0x500d`: the network, then four times 8 words in the order best effort, background, video, voice: (header), smallest random number, largest, slots before sending, longest time on the air in units of 32 us (0: one packet),
+  two flags (admission control, no acknowledgement). A client gets these numbers from the access point, a hotspot from hostapd. They go into `0x11040 + 4q`, see above.
+- **Each class has its own sequence numbers and its own agreement about bundles.** Within a bundle all frames are of one class, and the class is also in the first block and the additional data of CCMP: with the wrong one the
+  receiver throws the frame away as a forgery.
+
+The original uses one hardware queue for each group. `fw/station.c` uses a single one and decides itself what comes next: voice first, background last, but after 8 times in a row the other way round, so that nobody starves.
+A frame that is in the hardware is never overtaken, which costs at most the time of one bundle, some 4 ms.
 
 ## Encryption
 

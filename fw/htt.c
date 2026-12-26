@@ -86,7 +86,7 @@ static uint32_t send(uint8_t *m, uint32_t len, uint32_t number)
 	if (len && how >> KIND_OF_FRAME == ETHERNET && !(f = station_direct(flags & 0x3f, f, &n))) len = 0;
 	if (len && scan_send(flags & 0x3f, f, n, &result)) { htt_sent(id, result); return 0; }
 	if (len && !(how >> KIND_OF_FRAME)) { if (!station_raw(flags & 0x3f, f, n, id, number)) return 1; }
-	else if (len && !station_send(flags & 0x3f, f, n, how & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
+	else if (len && !station_send(flags & 0x3f, f, n, flags >> 6 & 0x1f, how & NOT_ENCRYPTED, flags & CHECKSUM, id, number)) return 1;
 	htt_counts.thrown++;
 	htt_sent(id, 1);
 	return 0;
