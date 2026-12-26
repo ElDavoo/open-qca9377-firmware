@@ -98,6 +98,7 @@ static void listen(void)
 	receive_start(filter);
 	transmit_start();
 }
+static void beacons_again(void) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].up && vdevs[i].type == TYPE_AP) ap_up(i); }
 uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, uint32_t dbm, uint32_t gain)
 {
 	if (id >= VDEVS || !vdevs[id].on) return 1;
@@ -117,6 +118,7 @@ uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, u
 	v->mhz = mhz; v->middle = middle; v->mode = mode; v->dbm = dbm; v->gain = gain;
 	if (other) { other->middle = middle; other->mode = mode; }
 	listen();
+	beacons_again();
 	return 0;
 }
 void vdev_stop(uint32_t id)
@@ -201,7 +203,7 @@ void station_return(void)
 	struct vdev *v = home();
 	if (!v) return;
 	radio_allowed(v->dbm, v->gain);
-	if (radio_tune_wide(v->mhz, v->middle, v->mode)) { listen(); asleep(0); for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].up && vdevs[i].type == TYPE_AP) ap_up(i); }
+	if (radio_tune_wide(v->mhz, v->middle, v->mode)) { listen(); asleep(0); beacons_again(); }
 }
 
 void peer_create(uint32_t vdev, const uint8_t *mac)

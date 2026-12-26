@@ -45,6 +45,31 @@ static void aes(const struct aes *k, uint32_t *b)
 #define LAST(x0, x1, x2, x3) ((uint32_t)box[(x0) >> 24] << 24 | box[(x1) >> 16 & 0xff] << 16 | box[(x2) >> 8 & 0xff] << 8 | box[(x3) & 0xff])
 	b[0] = LAST(a, c, d, e) ^ w[0]; b[1] = LAST(c, d, e, a) ^ w[1]; b[2] = LAST(d, e, a, c) ^ w[2]; b[3] = LAST(e, a, c, d) ^ w[3];
 }
+void aes_block(const struct aes *k, uint8_t *p)
+{
+	uint32_t b[4];
+	for (uint32_t i = 0; i < 4; i++) b[i] = be(p + 4 * i);
+	aes(k, b);
+	for (uint32_t i = 0; i < 16; i++) p[i] = b[i / 4] >> (24 - 8 * (i % 4));
+}
+static uint8_t times2(uint8_t x) { return x << 1 ^ (x & 0x80 ? 0x1b : 0); }
+/* the steps of the standard in reverse, byte by byte: only needed for a new key now and then */
+void aes_unblock(const struct aes *k, uint8_t *p)
+{
+	uint8_t back[256], t[16];
+	for (uint32_t i = 0; i < 256; i++) back[box[i]] = i;
+	for (uint32_t r = 10;; r--) {
+		for (uint32_t i = 0; i < 16; i++) p[i] ^= k->round[4 * r + i / 4] >> (24 - 8 * (i % 4));
+		if (!r) return;
+		if (r < 10) for (uint32_t c = 0; c < 16; c += 4) {				/* columns: multiplied by 14, 11, 13, 9 */
+			uint8_t a[4], all = p[c] ^ p[c + 1] ^ p[c + 2] ^ p[c + 3], u = times2(times2(p[c] ^ p[c + 2])), v = times2(times2(p[c + 1] ^ p[c + 3])), w = times2(u ^ v);
+			for (uint32_t i = 0; i < 4; i++) a[i] = p[c + i] ^ all ^ w ^ times2(p[c + i] ^ p[c + (i + 1) % 4]) ^ (i & 1 ? v : u);
+			for (uint32_t i = 0; i < 4; i++) p[c + i] = a[i];
+		}
+		for (uint32_t i = 0; i < 16; i++) t[(i + 4 * (i % 4)) % 16] = p[i];		/* rows */
+		for (uint32_t i = 0; i < 16; i++) p[i] = back[t[i]];
+	}
+}
 static uint8_t byte(const uint32_t *b, uint32_t i) { return b[i / 4] >> (24 - 8 * (i % 4)); }
 static void flip(uint32_t *b, uint32_t i, uint32_t v) { b[i / 4] ^= v << (24 - 8 * (i % 4)); }
 /* encrypts or decrypts, and calculates the check value of the plain text into mic */

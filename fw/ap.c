@@ -7,7 +7,11 @@
 #include "station.h"
 #include "transmit.h"
 #include "ap.h"
-enum { CLOCK = 0x1054, CLOCK_HIGH = 0x1058, MISC = 0x18120, NEXT = 0x1064, PERIOD = 0x1084, NEXT_TOO = 0x10dc, PERIOD_TOO = 0x10fc, TIMERS = 0x10bc, TIMERS_ON = 0x64007 };
+/*
+ * The chip has two clocks. As a client the first one follows the access point, so our own beacons use the second one, and it is also what they tell. Timer 0 belongs to the first clock, 1 and 2 to
+ * the one that WHICH says, and the second clock has a timer of its own for the time of the beacon.
+ */
+enum { CLOCK = 0x10d4, CLOCK_HIGH = 0x10d8, MISC = 0x18120, NEXT = 0x1064, PERIOD = 0x1084, NEXT_OWN = 0x10dc, PERIOD_OWN = 0x10fc, TIMERS = 0x10bc, TIMERS_ON = 0x64006, TIMERS_OWN = 0x1134, WHICH = 0x1150, SECOND_CLOCK = 6 };
 /* microseconds: the hardware may fetch the beacon so long before it is due; we have it ready so long before */
 enum { UNIT = 1024, FETCH = 512, ALARM = 5120, READY = 4000, AFTER = 1500 };
 enum { ROOM = 768, SSID = 32, ANSWERS = 4, PROBE_ANSWER = 0x50, HIDDEN = 1, WPS = 0x0050f204, P2P = 0x506f9a09 };
@@ -26,6 +30,7 @@ void ap_network(uint32_t vdev, uint32_t interval, uint32_t dtim, uint32_t flags,
 /* tim: where the element with the sleeping stations is; the host leaves room for one with a single byte */
 void ap_beacon(uint32_t vdev, const uint8_t *f, uint32_t len, uint32_t tim) { if (vdev == ap.vdev && len <= ROOM && tim + 6 <= len) { copy(beacon, f, len); ap.tim = tim; ap.len = len; } }
 void ap_answer(uint32_t vdev, const uint8_t *f, uint32_t len) { if (vdev == ap.vdev && len <= ROOM) { copy(answer, f, len); ap.answer_len = len; } }
+static void timers_off(void) { put(TIMERS, get(TIMERS) & ~7u); put(TIMERS_OWN, get(TIMERS_OWN) & ~1u); }
 void ap_up(uint32_t vdev)
 {
 	uint64_t now;
@@ -34,18 +39,19 @@ void ap_up(uint32_t vdev)
 	do { low = get(CLOCK_HIGH); now = (uint64_t)low << 32 | get(CLOCK); } while (get(CLOCK_HIGH) != low);
 	ap.next = (now / ap.interval + 2) * ap.interval;
 	transmit_beacon_start();
-	put(TIMERS, get(TIMERS) & ~7u);
-	put(NEXT, ap.next); put(NEXT + 4, ap.next - FETCH); put(NEXT + 8, ap.next - ALARM); put(NEXT_TOO, ap.next);
+	timers_off();
+	put(WHICH, (get(WHICH) | SECOND_CLOCK) & 0xffff);
+	put(NEXT + 4, ap.next - FETCH); put(NEXT + 8, ap.next - ALARM); put(NEXT, ap.next); put(NEXT_OWN, ap.next);
 	for (uint32_t i = 0; i < 3; i++) put(PERIOD + 4 * i, ap.interval);
-	put(PERIOD_TOO, ap.interval);
+	put(PERIOD_OWN, ap.interval);
 	put(MISC, get(MISC) | 8);
-	put(TIMERS, get(TIMERS) | TIMERS_ON);
+	put(TIMERS, get(TIMERS) | TIMERS_ON); put(TIMERS_OWN, get(TIMERS_OWN) | 1);		/* without the last one nothing at all is sent any more: it all seems to come too late for the next beacon */
 	ap.count = 0; ap.group = 0; ap.on = 1;
 }
 void ap_down(uint32_t vdev)
 {
 	if (!ap.on || vdev != ap.vdev) return;
-	put(TIMERS, get(TIMERS) & ~7u);
+	timers_off();
 	transmit_beacon_stop();
 	ap.on = 0;
 }

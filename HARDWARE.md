@@ -299,19 +299,22 @@ again. The original sends 20 frames in 3.5 ms.
 
 `fw/ap.c` and the parts for stations in `fw/station.c`. Tried with a phone as client, WPA2, 2.4 and 5 GHz.
 
-**Timers for beacons**, in microseconds of the clock `0x1054` (64 bits with `0x1058`), as in ath9k:
+**Two clocks.** `0x1054` (64 bits with `0x1058`) is the one that ath9k knows; as a client it takes over the time in the beacons of the access point. `0x10d4` (with `0x10d8`) goes on by itself. Our own beacons use the second one, so the tablet can be connected
+to a network and be an access point on the same channel (a repeater). What the hardware puts into our beacons and answers is also this clock.
 
-| | next | period |
-|---|---|---|
-| time of the beacon (TBTT) | `0x1064` and `0x10dc` | `0x1084` and `0x10fc` |
-| the beacon queue may start: 512 us before | `0x1068` | `0x1088` |
-| the processor should prepare one: 5120 us before | `0x106c` | `0x108c` |
+**Timers for beacons**, in microseconds:
 
-`0x10bc` switches them on: bit 0 the first, 1 the second, 2 the third; `0x64000` belongs to it. They go on by themselves by their period. `0x18120` bit 3 lets the hardware put the time into frames.
+| | next | period | switched on by | clock |
+|---|---|---|---|---|
+| time of the beacon (TBTT), first clock | `0x1064` | `0x1084` | `0x10bc` bit 0 | `0x1054` |
+| time of the beacon, second clock | `0x10dc` | `0x10fc` | `0x1134` bit 0 | `0x10d4` |
+| the beacon queue may start: 512 us before | `0x1068` | `0x1088` | `0x10bc` bit 1 | second if `0x1150` bit 1, otherwise first |
+| the processor should prepare one: 5120 us before | `0x106c` | `0x108c` | `0x10bc` bit 2 | second if `0x1150` bit 2, otherwise first |
 
-**Bit 0 is not optional.** Nothing is sent that would not be over before the next beacon. With the other two on and the first one off, the time of the next beacon stays in the past, and *no queue sends anything any more*, without an
-error: `0x10840` shows them busy for ever. The closed firmware has bit 0 off, because it uses a second set of timers with a clock of its own for this (`0x1134`, `0x10d4`; the ROM's `0x941b08` sets up both): meant for being a client and an access
-point at once, where the first clock follows somebody else's.
+`0x64000` belongs to `0x10bc`. They go on by themselves by their period. `0x18120` bit 3 lets the hardware put the time into frames.
+
+**The time of the beacon must be on**, for the clock in use. Nothing is sent that would not be over before the next beacon. With the other two on and this one off, the time of the next beacon stays in the past, and *no queue sends anything any more*, without an
+error: `0x10840` shows them busy for ever.
 
 **The beacon queue** is number 9: mode `0x109e4` = `0x18a2` (bit 1: opens with the second timer, bit 7: beacons; the rest as in ath9k's `AR_Q_MISC`), `0x11064` = `0x100000` (no random pause), `0x11124` = `0x03250000`. `0x11100 + 4q` is
 `AR_D_MISC` of ath9k: bit 16 beacons, 17-18 holds back the other queues, 21 no pause afterwards. The descriptor is like that of any other frame with the bits `0xc10060` in word 13 and `0x00808000` in word 14. The closed firmware uses queue 8 for the
