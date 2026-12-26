@@ -4,6 +4,7 @@
  * the standard calls management: it writes the frames for logging in and tells us the outcome. We send, acknowledge (the hardware), encrypt, sort out
  * repeated frames and choose the rate. Also monitor mode.
  */
+#include "bluetooth.h"
 #include "fw.h"
 #include "radio.h"
 #include "receive.h"
@@ -28,7 +29,7 @@ uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MH
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
 static struct vdev { uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
-static struct peer { uint8_t on, vdev, mac[6], width, most; uint8_t bundles, token, sleeps, number, group_key; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window, gap; uint32_t skip, gap_at; uint32_t sent, flags, asked, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+static struct peer { uint8_t unheard, on, vdev, mac[6], width, most; uint8_t bundles, token, sleeps, number, group_key; uint16_t next, next_qos, last[NO_QOS + 1], chance[RATES], window, gap; uint32_t skip, gap_at; uint32_t sent, flags, asked, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
@@ -340,7 +341,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * Frames on their way. One, or a bundle, is with the hardware. What does not arrive comes again up to ROUNDS times: what disturbs is often over a few milliseconds later. The host gets
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
-enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
+enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, LONGEST_SHARED = 1500, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
 static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group; } waiting[WAITING];
 /*
  * Frames for stations that sleep, and those for everybody if one of them does, are copied to here, so that the others do not have to wait. The host gets its place back at once. `order` is the
@@ -602,13 +603,14 @@ static void begin(struct waiting *w, struct peer *p)
 	struct tx_plan plan;
 	struct tx_frame frames[TX_MOST];
 	struct tx_secret secret;
-	uint32_t bundle = w->secret && p->bundles == BUNDLES_YES, vht = p && is_vht_peer(p), limit = LONGEST_TIME, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
+	uint32_t bundle = w->secret && p->bundles == BUNDLES_YES, vht = p && is_vht_peer(p), shared = bluetooth_active(), most = shared ? LONGEST_SHARED : LONGEST_TIME, limit = most, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
 	plan.width = WIDTH_20; w->a = w->b = NO_RATE;
 	if (w->data && vht && !bundle) { p->sent++; plan.rate[0] = RATE_24M; plan.rate[1] = RATE_6M; plan.tries[0] = 4; plan.tries[1] = 3; }	/* VHT only exists as a bundle */
 	else if (w->data && p && !w->group) {
 		w->a = best(p, RATES); w->b = best(p, w->a); plan.tries[0] = bundle ? 1 : 2;
-		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = LONGEST_TIME / 2; }
-		if (w->rounds >= 3) { w->b = slower(p, w->a, w->rounds - 1); if (w->rounds >= 6) w->a = slower(p, w->a, w->rounds - 4); limit = LONGEST_TIME / 2; }
+		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = most / 2; }
+		uint32_t rounds = !shared ? w->rounds : w->rounds > 7 ? w->rounds - 7 : 0;	/* it was probably Bluetooth */
+		if (rounds >= 3) { w->b = slower(p, w->a, rounds - 1); if (rounds >= 6) w->a = slower(p, w->a, rounds - 4); limit = most / 2; }
 		else if (bundle && cost(p, w->b) > cost(p, w->a) * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
 		plan.rate[0] = rate_of(p, w->a); plan.rate[1] = rate_of(p, w->b); plan.tries[1] = bundle ? 1 : 2;
 		if (bundle) plan.width = width_of(p);
@@ -678,7 +680,8 @@ static uint32_t landed(void)
 	if (station_away) arrived = 0;
 	if (bundle) { bundle_counts.arrived += arrived; bundle_counts.silent += !arrived; }
 	if (p && !w->group) { if (arrived) alive(p); else unanswered(p); }
-	if (w->a != NO_RATE && p) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
+	if (p && bundle) p->unheard = arrived ? 0 : p->unheard + 1;
+	if (w->a != NO_RATE && p && !(bundle && !arrived && bluetooth_active() && p->unheard % 8)) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
 	flying = 0;
 	SHARE(end);
 	return 1;
@@ -716,8 +719,12 @@ static void send_run(void)
 	struct peer *p;
 	if (!count) { SHARE(empty); return; }
 	if (mbox_free() < 3) return;
-	if (flying && !landed()) return;
+	transmit_stuck.soon = bluetooth_active();
+	if (flying && !landed()) { bluetooth_divide(1); return; }
+	/* Bluetooth sometimes cuts a transmission off in such a way that no later one ever ends, and nothing is received meanwhile. Only a start from the beginning helps */
+	if (transmit_stuck.row >= 2) { transmit_stuck.row = 0; transmit_stuck.again++; station_leave(); station_return(); }
 	if (!count) return;
+	bluetooth_divide(0);
 	set_aside(); skip();
 	for (uint32_t i = 0; i < 2 * count; i++) {			/* first those that cannot wait */
 		w = behind(i % count); p = peer_for(w);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Start and main loop. The ROM calls start() after loading; we never return, so its event system does not run. */
 #include <stddef.h>
+#include "bluetooth.h"
 #include "fw.h"
 #include "radio.h"
 #include "station.h"
@@ -58,6 +59,7 @@ __attribute__((section(".text.start"))) void start(void)
 		mbox_run();
 		htt_run();
 		scan_run();
+		bluetooth_run();
 		ap_run();
 		if (!scan_away()) { station_run(); if (station_home()) radio_adapt(); }
 		temperature();

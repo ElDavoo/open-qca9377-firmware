@@ -173,12 +173,14 @@ uint32_t transmit_arrived(uint32_t number)
 	uint32_t at = (number - report.w0[16]) & 0xfff;
 	return at < 64 && report.w0[21] && report.w0[17 + (at >> 5)] >> (at & 31) & 1;
 }
+struct transmit_stuck transmit_stuck;
 uint32_t transmit_done(uint32_t *acknowledged)
 {
 	uint32_t s = *(volatile uint32_t *)&report.status, from;
 	*acknowledged = 0;
-	if (s >> 31) { *acknowledged = report.w0[16] >> 31; return (s >> 24 & 0xf) + 1; }
-	if (get(CLOCK) - begun < 200000) return 0;
+	if (s >> 31) { transmit_stuck.row = 0; *acknowledged = report.w0[16] >> 31; return (s >> 24 & 0xf) + 1; }
+	if (get(CLOCK) - begun < (transmit_stuck.soon ? 50000 : 200000)) return 0;
+	transmit_stuck.n++; transmit_stuck.row++;
 	put(QUEUE_STOP, 1 << QUEUE);				/* the channel is never free: give up */
 	for (from = get(CLOCK); get(QUEUE_BUSY) >> QUEUE & 1 && get(CLOCK) - from < 10000;) ;
 	put(QUEUE_STOP, 0);

@@ -24,6 +24,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Connected and a hotspot at once (repeater) | works on the same channel. Tried on 2.4 GHz: a phone reaches router and internet through the tablet; the hotspot does not notice it when the tablet searches or connects again |
 | TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89; 80 MHz, 802.11ac: 79 and 82 |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
+| **Bluetooth at the same time** | one antenna for both. While the tablet sends at full speed on 2.4 GHz, Bluetooth connects as fast and answers as evenly as with the vendor's firmware, and Wi-Fi keeps 14 to 24 Mbit/s instead of 2 to 4. On 5 GHz they do not disturb each other. Not tested with sound |
 | **Wi-Fi Direct** (P2P) | found by others and finds them, agrees with a phone on a group (WPS); as its host 40 and 38 Mbit/s on 2.4 GHz with a phone, while connected to the router on the same channel. Without power saving for the group (NoA) |
 | Roaming | between the two bands of a router, 8 of 8 times, up to 0.4 s without connection; Android decides when |
 | **Frame injection** | works, needs a small patch for the driver; see [below](#monitor-mode) |
@@ -37,7 +38,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
 | Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
 
-**Missing:** WDS (4-address frames), TDLS; calibration of the transmitter for the fastest rates; sharing the antenna with Bluetooth under load.
+**Missing:** WDS (4-address frames), TDLS; calibration of the transmitter for the fastest rates.
 
 ## Devices with this chip
 

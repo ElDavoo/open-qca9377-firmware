@@ -54,6 +54,7 @@ void transmit_bundle(const struct tx_frame *frame, uint32_t n, const struct tx_p
 uint32_t bundle_bytes(uint32_t len);				/* what a frame takes up in a bundle */
 uint32_t transmit_arrived(uint32_t number);			/* after a bundle: did the frame with this number arrive? */
 uint32_t transmit_carried(uint32_t attempt, uint32_t n);	/* after a bundle: so many of the n frames were on the air; narrower than planned means fewer */
+extern struct transmit_stuck { uint32_t n, row, soon, again; } transmit_stuck;	/* transmissions that never ended, in a row; soon: do not wait long for it; how often the radio was started again */
 uint32_t transmit_done(uint32_t *acknowledged);			/* 0: still at it; else attempts + 1 */
 uint32_t transmit_with(const void *frame, uint32_t len, uint32_t rate, uint32_t power);	/* for the lab, waits: half dB; the status, 0: never finished */
 /* Beacons have their own queue, which the hardware opens when the time has come (timers: ap.c) */

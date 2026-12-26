@@ -408,13 +408,51 @@ them sleeps, frames for everybody wait for the beacon with count 0. Phones do no
 
 ## Sharing with Bluetooth
 
-Bluetooth is a second, separate computer on the same chip, with its own ROM and its own line to the host. Both use one antenna and one preamplifier. They exchange short messages through a unit
-that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`).
+Bluetooth is a second, separate computer on the same chip, with its own ROM and its own line to the host. Both use one antenna, one output stage and one preamplifier. They exchange short messages through a unit
+that ath9k calls MCI (`ar9003_mci.c`, addresses there + `0xd800`). The names of the messages below are those of ath9k.
+
+**Without this conversation** Wi-Fi works, but Bluetooth suffers while the tablet sends on 2.4 GHz: 2.4 to 4.3 s to connect instead of 0.6 to 1.2, single packets up to 1.7 s late. Headphones would stutter.
 
 - `0xf0ac` = `0x1f6d` (2.4 GHz) or `0x81d6d` (5 GHz) and `0xf148` = `0x12080003` say who shares what. Without them we are deaf.
-- `bluetooth_share()` does the whole conversation: clean the line, wake the other side, take the preamplifier (`LNA_TRANS`). Bluetooth answers. The firmware does not use it yet: reception
-  works without, and the higher gain that it should make possible stays silent.
-- `0x18120` bit 20 (`BT_ANT_PREVENT_RX`): the MAC does not receive while Bluetooth has the antenna.
+- `0x18120` bit 20 (`BT_ANT_PREVENT_RX`): the MAC does not receive while Bluetooth has the antenna. Has to be **clear**, and setting the channel sets it again.
+- `0x18170` bits 13-16: from this queue on frames count as important. 5 as in the original.
+- `0xf260` = 3, `0xf264` bits, `0xf268` bits 18-22 = 1, `0xf290` = `0x2ee0`, `0xf294` = `0x13601`: as in the original, meaning not known. Only with them `0xf048` shows Bluetooth's packets.
+- `0xf0c0`-`0xf0df` (how strong we may send beside Bluetooth) holds what was there after power on, also with the original.
+
+**Saying hello**, in this order: reset (`0xff`, 16 bytes of ones), 0.75 ms, then messages of 16 bytes (`0x80`; byte 4 = 12, byte 5 = what): go on talking (3), version? (0), status? (2, byte 6 = 1); **wait until it reports**
+(`0xf038` bit 0 or 8, a few ms if it slept), flags (7), then the preamplifier (`0x9c` on 2.4 GHz, `0x98` to give it away on 5 GHz) and status? once more. The preamplifier is given to us if `0xf038` bit 9 comes.
+
+- ath9k also asks whether the other side is awake (`0xc0`) and says that we are (`0x70`). **Here Bluetooth's processor hangs after that** if it was running already. The original never sends them.
+- Bluetooth can start or wake up at any time. It says so with a reset, and wants to hear the same again.
+- **It asks for permission to measure its radio**: message with byte 4 = 0. The answer is byte 4 = 4, then silence until it sends byte 4 = 2, less than 1 ms to 25 ms later. Without an answer it asks every 30 ms and hangs
+  after a while. The Linux driver then says `Change address command failed` and needs a restart of the device.
+- Its messages come into a ring of 32 places with 16 bytes (`0xf020` address, `0xf024` length and, in the upper half, the last place written). Byte 5 = 6: something is urgent (byte 6: a connection or not, 7: number, 8: yes or no),
+  up to half a second late. Byte 4 = `0xff` is text for the developers. `0x0b` and `0x18` are not known to ath9k and not understood.
+
+**Who goes first**: `0xf0b0`-`0xf0bf` has one byte for each kind of what we send, which is compared with the priority of Bluetooth's packet. The original has 2 and 3 everywhere, so Bluetooth always wins, also with the empty packets
+of an idle connection: Wi-Fi goes down from 25 to 2-4 Mbit/s as soon as one device is connected. With 4 and more Bluetooth keeps a connection, but often cannot begin one: it does that with the same low priority. So there is
+no right number, and the time has to be divided. The numbers can be changed at any time; ours should not go down while a transmission of ours is waiting.
+
+What works here (`bluetooth_divide()`): 20 ms of each 40 ms Bluetooth goes first with everything, the other 20 ms only with what is more important than `0x3b`. Nothing of this while Bluetooth is silent.
+
+**Things that go wrong** then, each of them found by counting:
+
+- *The rate.* Bluetooth hits some bundles, whatever their rate. Who takes that for a bad signal and goes on slower needs more time on the air for each frame, is hit more often, goes on slower... until nothing arrives. The receiver is
+  fine all the time. While Bluetooth is active, bundles without any answer must not count against the rate, and bundles should be short (1.5 ms here).
+- *A connection that begins.* Two devices that have found each other have 20 ms to agree. If we disturb that, ours thinks it is connected and the other one does not: it calls for 20 s, so often and so loudly that nothing else gets
+  through. This happened in 5 of 26 runs. While Bluetooth searches or calls it does not announce its packets (`0xf288`, `0xf28c` count them: 0), so the first announced one is the beginning: from then on it gets 3 s for itself.
+- *The transmitter hangs.* In about one of ten runs Bluetooth cuts a transmission off in such a way that no later one ever ends, and nothing is received either. After two in a row the radio is started again; that takes some
+  milliseconds. ath9k also starts the chip again after what it calls a hang.
+
+Measured on 2.4 GHz with 20 echo requests per second to a PC while the tablet sends as fast as it can:
+
+| | Wi-Fi | Bluetooth connects in | 9 of 10 answers within | the slowest |
+|---|---|---|---|---|
+| Vendor's firmware (6 runs) | 2-4 Mbit/s | 0.6-1.2 s | 55-96 ms | 146 ms |
+| This one without the conversation (4 runs) | 11-33 Mbit/s | 2.4-4.3 s | 200-255 ms | 1728 ms |
+| This one (26 runs) | 14-24 Mbit/s | 0.45-2.2 s | 55-83 ms | 160 ms |
+
+Not tested: sound (headphones), several devices at once.
 
 ## Traps
 

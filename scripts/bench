@@ -2,7 +2,7 @@
 # usage: bench COMMAND...  - builds t/radio.c with fw/radio.c, starts it on the chip and runs commands of "wl". Names of our functions and variables are
 # replaced by their addresses: bench "call rom_pool 0x430000 0x18000 0" "call radio_init" "win radio_mac 2". After a crash: its record with names
 cd "$(dirname "$(realpath "$0")")/.."; E=out/t/radio.elf
-(cd fw; CFLAGS="-DEXPERIMENT $CFLAGS" ./build.sh ../$E ../t/radio.c radio.c offset.c receive.c transmit.c bluetooth.c monitor.c tables.c ../out/values.c $SRC) 2>&1 | grep -E "error|undefined" && exit 1; python3 scripts/checklit.py $E && python3 scripts/image.py sgmt $E out/t/radio.sgmt || exit 1
+(cd fw; CFLAGS="-DEXPERIMENT -DBENCH $CFLAGS" ./build.sh ../$E ../t/radio.c radio.c offset.c receive.c transmit.c bluetooth.c monitor.c tables.c ../out/values.c $SRC) 2>&1 | grep -E "error|undefined" && exit 1; python3 scripts/checklit.py $E && python3 scripts/image.py sgmt $E out/t/radio.sgmt || exit 1
 ./wifi.sh push out/t/radio.sgmt; W=(); for x; do a=($x); for i in 1 2; do [[ ${a[$i]} =~ ^[a-z] ]] && a[$i]=$(python3 scripts/image.py symbol $E ${a[$i]}); done; W+=("${a[*]}"); done
 ./wifi.sh wl "boot board.bin otp.sgmt radio.sgmt" "poke 0x40433c 1" done "wait 300" "${W[@]}" 2>&1 | grep -v -E 'crystal|board data|OTP|loaded'
 P=$(./wifi.sh wl "win 0x400804 1" | awk '{print $2}')

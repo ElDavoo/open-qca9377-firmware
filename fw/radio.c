@@ -4,6 +4,7 @@
  * chip it wants a function that fills a state and gives a table of functions; the vendor has that in the closed firmware, this is ours.
  */
 #include "radio.h"
+#include "bluetooth.h"
 #include "tables.h"
 void *rom_alloc(uint32_t, uint32_t);
 void *rom_board(void);
@@ -372,6 +373,9 @@ uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 	started = 1;
 	if (!channel_wide(freq, middle, mode)) return 0;
 	put(SHARE, freq < 3000 ? SHARE_2G : SHARE_5G); put(SHARE2, SHARE2_ON);
+#ifndef BENCH
+	bluetooth_band(freq >= 3000);
+#endif
 	if (freq < 3000) put(BUSY_LEVELS, BUSY_LEVELS_2G);
 	put(GAIN_WAY, GAIN_WAY_BOTH);
 	immunity(radio_immunity.level < USUAL ? USUAL : radio_immunity.level);
