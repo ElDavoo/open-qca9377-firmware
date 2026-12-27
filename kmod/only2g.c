@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* For comparisons between firmwares: takes the 5 GHz channels away from wlan0, so that Android has to use 2.4 GHz; with band=5 those of 2.4 GHz. Unloading brings them back */
+/* For comparisons between firmwares: takes the 5 GHz channels away from wlan0, so that Android has to use 2.4 GHz; with band=5 those of 2.4 GHz. Unloading brings back those that were on before */
 #include <linux/module.h>
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
@@ -7,6 +7,7 @@
 static int band = 2;
 module_param(band, int, 0444);
 MODULE_PARM_DESC(band, "the one that stays: 2 or 5");
+static u64 was_off, orig_off;     /* channels that were off already; no band has more than 64 */
 static int set(bool off)
 {
 	struct net_device *d;
@@ -20,9 +21,20 @@ static int set(bool off)
 		for (n = i = 0; b && i < b->n_channels; i++, n++) {
 			struct ieee80211_channel *c = &b->channels[i];
 
+			if (i >= 64)
+				break;
 			/* orig_flags too: a change of the country works out the flags again from them */
-			if (off) { c->flags |= IEEE80211_CHAN_DISABLED; c->orig_flags |= IEEE80211_CHAN_DISABLED; }
-			else { c->flags &= ~IEEE80211_CHAN_DISABLED; c->orig_flags &= ~IEEE80211_CHAN_DISABLED; }
+			if (off) {
+				was_off |= (u64)!!(c->flags & IEEE80211_CHAN_DISABLED) << i;
+				orig_off |= (u64)!!(c->orig_flags & IEEE80211_CHAN_DISABLED) << i;
+				c->flags |= IEEE80211_CHAN_DISABLED;
+				c->orig_flags |= IEEE80211_CHAN_DISABLED;
+			} else {
+				if (!(was_off >> i & 1))
+					c->flags &= ~IEEE80211_CHAN_DISABLED;
+				if (!(orig_off >> i & 1))
+					c->orig_flags &= ~IEEE80211_CHAN_DISABLED;
+			}
 		}
 	}
 	rtnl_unlock();
