@@ -9,6 +9,7 @@ uint32_t vdev_is_ap(uint32_t id);
 enum { VDEV_SLOW = 0x15, VDEV_ALL = 0x1f, VDEV_GROUP = 0x20 };		/* the host's numbers */
 void vdev_rate(uint32_t id, uint32_t what, uint32_t rate);	/* for management, for all, for groups */
 uint32_t station_slow(uint32_t id);
+void vdev_radar(uint32_t id, uint32_t on);		/* before vdev_start: a channel where radar has to be avoided */
 uint32_t vdev_start(uint32_t id, uint32_t mhz, uint32_t middle, uint32_t mode, uint32_t dbm, uint32_t gain);	/* 0: works */
 void vdev_stop(uint32_t id);
 void vdev_up(uint32_t id, uint32_t number, const uint8_t *bssid);

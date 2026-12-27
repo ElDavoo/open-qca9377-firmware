@@ -26,6 +26,10 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | **Access point** (hotspot), WPA2 and open | works on 2.4 and 5 GHz with 20 and 40 MHz: beacons, answers to searches, clients that sleep, frames for everybody, up to 17 clients (tried with one); see [below](#hotspot) |
 | Connected and a hotspot at once (repeater) | works on the same channel. Tried on 2.4 GHz: a phone reaches router and internet through the tablet; the hotspot does not notice it when the tablet searches or connects again |
 | TCP as an access point, a phone next to it | 2.4 GHz, 20 MHz: 50 Mbit/s to the phone, 41 from it (closed firmware: 50 and 39); 5 GHz, 40 MHz: 80 and 89; 80 MHz, 802.11ac: 79 and 82 |
+| Channels 12 and 13 | work, with the region from the chip's board data. Hotspot on channel 13, a phone next to it: 43 Mbit/s to the phone, 35 from it |
+| Changing the channel of a hotspot (CSA) | works: 5500 to 5180 MHz in 0.4 s |
+| Hotspot on channels with radar (DFS) | with a changed driver: listens for 60 s first, leaves the channel when there is a radar. Tested with artificial series of pulses, not with a real radar |
+| Distance to an access point (802.11mc, FTM, RTT) | with a changed driver, `iw dev wlan0 measurement ftm_request`: 40 of 40 answered, standard deviation 0.6 m, tried side by side |
 | **Monitor mode** (packet capture, sniffer) | works with Linux's unmodified driver, on both bands, with up to 80 MHz; see [below](#monitor-mode) |
 | **Bluetooth at the same time** | one antenna for both. While the tablet sends at full speed on 2.4 GHz, Bluetooth connects as fast and answers as evenly as with the vendor's firmware, and Wi-Fi keeps 14 to 24 Mbit/s instead of 2 to 4. On 5 GHz they do not disturb each other. Not tested with sound |
 | **Wi-Fi Direct** (P2P) | found by others and finds them, agrees with a phone on a group (WPS); as its host 40 and 38 Mbit/s on 2.4 GHz with a phone, while connected to the router on the same channel. Without power saving for the group (NoA) |
@@ -84,7 +88,7 @@ cmd wifi start-softap myname wpa2 mypassword -f 2437
 cmd wifi start-softap myname wpa2 mypassword -b 5 -w 40
 ```
 
-Channels on which radar has to be avoided (5260 to 5720 MHz) are refused. Hotspots there, channels of 5 or 10 MHz, distances (RTT) and Wi-Fi Aware (NAN) need a driver that offers them, see [`HARDWARE.md`](HARDWARE.md).
+Channels with radar (5260 to 5720 MHz) and distances (RTT, 802.11mc) work with a changed driver, channels of 5 or 10 MHz and Wi-Fi Aware (NAN) need one too: see [`HARDWARE.md`](HARDWARE.md). Radar detection is not certified and off by default: check the law of your country.
 
 **A fault in Linux can stop the whole tablet.** The driver for the SDIO controller (`dw_mmc`) sometimes keeps back the last bytes of a transfer, depending on where the buffer lies in memory; then an interrupt comes 125,000 times a second and the
 kernel gives up after 45 s. It has nothing to do with the firmware, but so far we have only seen it with ours, as a hotspot: once every one or two starts on 5200 MHz. `kmod/piofix.c` corrects it in a running kernel; the correction for Linux itself is [here](https://github.com/alessandro-fontana/linux-exynos7870/pulls).

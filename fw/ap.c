@@ -15,7 +15,7 @@ enum { CLOCK = 0x10d4, CLOCK_HIGH = 0x10d8, MISC = 0x18120, NEXT = 0x1064, PERIO
 /* microseconds: the hardware may fetch the beacon so long before it is due; we have it ready so long before */
 enum { UNIT = 1024, FETCH = 512, ALARM = 5120, READY = 4000, AFTER = 1500 };
 enum { ROOM = 768, SSID = 32, ANSWERS = 4, PROBE_ANSWER = 0x50, HIDDEN = 1, WPS = 0x0050f204, P2P = 0x506f9a09 };
-static struct { uint32_t on, vdev, interval, dtim, count, next, group, len, tim, answer_len, hidden, ssid_len, number; uint8_t ssid[SSID]; } ap;
+static struct { uint32_t on, vdev, interval, dtim, count, next, group, len, tim, answer_len, hidden, ssid_len, number, moves; uint8_t ssid[SSID]; } ap;
 struct { uint32_t beacons, late, asked, answered, busy; } ap_counts;
 static uint8_t beacon[ROOM] ALIGNED, answer[ROOM] ALIGNED, air[ROOM + 8] ALIGNED;
 static struct { uint8_t busy, frame[ROOM]; } answers[ANSWERS] ALIGNED;
@@ -27,8 +27,15 @@ void ap_network(uint32_t vdev, uint32_t interval, uint32_t dtim, uint32_t flags,
 	ap.vdev = vdev; ap.interval = (interval ? interval : 100) * UNIT; ap.dtim = dtim ? dtim : 1; ap.hidden = flags & HIDDEN;
 	ap.ssid_len = len > SSID ? SSID : len; copy(ap.ssid, ssid, ap.ssid_len);
 }
+/* does it announce another channel? The elements begin behind the time, the interval and the capabilities */
+static uint32_t moving(const uint8_t *f, uint32_t len)
+{
+	enum { ELEMENTS = 36, CHANNEL_SWITCH = 37, CHANNEL_SWITCH_MORE = 60 };
+	for (uint32_t i = ELEMENTS; i + 2 <= len; i += 2 + f[i + 1]) if (f[i] == CHANNEL_SWITCH || f[i] == CHANNEL_SWITCH_MORE) return 1;
+	return 0;
+}
 /* tim: where the element with the sleeping stations is; the host leaves room for one with a single byte */
-void ap_beacon(uint32_t vdev, const uint8_t *f, uint32_t len, uint32_t tim) { if (vdev == ap.vdev && len <= ROOM && tim + 6 <= len) { copy(beacon, f, len); ap.tim = tim; ap.len = len; } }
+void ap_beacon(uint32_t vdev, const uint8_t *f, uint32_t len, uint32_t tim) { if (vdev == ap.vdev && len <= ROOM && tim + 6 <= len) { copy(beacon, f, len); ap.tim = tim; ap.len = len; ap.moves = moving(f, len); } }
 void ap_answer(uint32_t vdev, const uint8_t *f, uint32_t len) { if (vdev == ap.vdev && len <= ROOM) { copy(answer, f, len); ap.answer_len = len; } }
 static void timers_off(void) { put(TIMERS, get(TIMERS) & ~7u); put(TIMERS_OWN, get(TIMERS_OWN) & ~1u); }
 void ap_up(uint32_t vdev)
@@ -73,6 +80,7 @@ static void prepare(void)
 	ap.group = !ap.count && group ? 1 : 0;
 	transmit_beacon(air, tail + ap.len - ap.tim - old, station_slow(ap.vdev));
 	ap_counts.beacons++;
+	if (ap.moves) wmi_beacon_sent(ap.vdev);				/* the host then gives us the next one, with a smaller number */
 	ap.count = ap.count ? ap.count - 1 : ap.dtim - 1;
 }
 void ap_run(void)

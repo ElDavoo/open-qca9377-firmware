@@ -471,14 +471,30 @@ Access point, client Intel (Linux): 64 of 64 pings, 46,000 triggers in a night. 
 
 **Not done**: more than 17 clients, clients that only know 802.11b.
 
-**What Linux does not let the firmware do** (ath10k in 7.3, looked up in its source). Firmware alone cannot add these:
+**What Linux does not let the firmware do** (ath10k in 7.3, looked up in its source). Firmware alone cannot add these; the changed driver is the branch `ath10k-features` of [linux-exynos7870](https://github.com/ElDavoo/linux-exynos7870):
 
-| Feature | Where it ends |
-|---|---|
-| hotspot on channels with radar | `radar_detect_widths` and the reports of pulses only exist with `CONFIG_ATH10K_DFS_CERTIFIED`, and not at all in the combinations of interfaces for this family (`ath10k_tlv_if_comb`). cfg80211 then refuses the channel. We refuse it too |
-| channels of 5 and 10 MHz | needs `WIPHY_FLAG_SUPPORTS_5_10_MHZ`; no driver in this kernel sets it |
-| measuring distances (RTT, 802.11mc) | needs `pmsr_capa` and `start_pmsr`, ath10k has neither. The numbers of the commands are known (`WMI_TLV_RTT_MEASREQ_CMDID`) |
-| Wi-Fi Aware (NAN) | needs an interface of the type NAN, ath10k has none (`WMI_TLV_NAN_CMDID` is only a number there) |
+| Feature | Where it ends in the driver as it is | With the changed driver |
+|---|---|---|
+| hotspot on channels with radar | `radar_detect_widths` and the reports of pulses only exist with `CONFIG_ATH10K_DFS_CERTIFIED`, and not at all in the combinations of interfaces for this family (`ath10k_tlv_if_comb`) | works, module option `dfs=1`, see below. **Not certified** |
+| measuring distances (RTT, 802.11mc) | needs `pmsr_capa` and `start_pmsr`, ath10k has neither | works as the asking side, see below |
+| channels of 5 and 10 MHz | needs `WIPHY_FLAG_SUPPORTS_5_10_MHZ`; no driver in this kernel sets it | |
+| Wi-Fi Aware (NAN) | needs an interface of the type NAN, ath10k has none (`WMI_TLV_NAN_CMDID` is only a number there) | |
+
+**Radar.** The baseband has the detector of the AR9300 family, `ar9003_hw_set_radar_params` in ath9k, at `0x19834` and `0x19838`:
+
+- Bit 0 of `0x19834` switches it on. The original only sets this bit and leaves the thresholds (`0x6440a500`, `0x100e1f78`). The bits `0x40002000` in the filter `0x1803c` let the pulses through.
+- Each pulse comes through the ring of received frames with error 5 (`radio_end[18] >> 8`), time in `radio_end[16]`, length in `radio_end[21]` (344 bytes). The data are parts with a length (16 bits), a kind and `0xbb`: five reports of the spectrum (`0xfb`), then
+  the summary (`0xf8`), two words as in `phyerr_radar_report` of ath10k.
+- **The duration is in units of 0.8 us**, the driver expects microseconds. A pulse of 68 us is reported as 87.
+- What is recognized as Wi-Fi is no pulse. A good source for tests: the inquiry of a Bluetooth adapter next to it (pulses of 68 us), on 2.4 GHz. In 2 s: nothing without it; 490 to 1080 pulses with the original's thresholds, 1250 to 1440 with those of ath9k, which we take.
+- The host decides which series is a radar. Tested on 5500 MHz, 80 MHz wide: the hotspot starts after 60 s of listening (12 single pulses, no false alarm), and after an artificial series (1 us, every 1428 us) it was on 5180 MHz 0.4 s later. **Not tested**: a real radar.
+
+**Changing the channel of a hotspot.** With beacons from the firmware the host waits for event `0x7004` (interface, 0) after each beacon while a change is announced (element 37 or 60). Without it the countdown never ends and the hotspot stays where it is.
+
+**Region.** The first word of the capabilities is the region of the board data (bytes 12 and 13; `0x8000` and the number of a country, here 826). A 0 there makes the driver take the rules of the USA for good, whatever country the host is in: no channels 12 and 13.
+
+**Distances.** An access point with 802.11mc measures them itself; our part is to answer each frame. The hardware sends the acknowledgement a constant time after the end of a frame, and frames without 802.11n last a multiple of 4 us. So `t4 - t1` modulo 4 us is
+twice the time of flight and a constant, 334 ns with an Intel CNVi card. 40 of 40 measurements side by side on 2.4 GHz, 7 frames each: standard deviation 0.6 m. **Not tested**: larger distances, 5 GHz, other access points (the constant contains their delays).
 
 ## Sharing with Bluetooth
 

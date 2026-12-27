@@ -27,7 +27,7 @@ struct { uint32_t bad, strength; } station_bad;				/* frames with a wrong checks
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
-static struct vdev { struct access access[4]; uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
+static struct vdev { struct access access[4]; uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group, radar; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 /*
  * Traffic classes: the 8 (16) of IEEE 802.11 in four groups with one number each. Each has its own sequence numbers and its own agreement about bundles. The driver of the host names one for every frame.
@@ -85,6 +85,39 @@ void vdev_access(uint32_t id, uint32_t which, const struct access *a) { if (id <
 void vdev_delete(uint32_t id) { if (id < VDEVS) { ap_down(id); vdevs[id].on = vdevs[id].mhz = 0; } }
 static struct vdev *client(void) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].up && vdevs[i].type == TYPE_STATION) return &vdevs[i]; return 0; }
 static struct vdev *vdev_of(const uint8_t *mac) { for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && same(vdevs[i].mac, mac)) return &vdevs[i]; return 0; }
+/*
+ * Radar. The baseband finds pulses that are no Wi-Fi by itself (the detector of ath9k's ar9003_hw_set_radar_params) and puts a description of each into the ring like a frame: error 5, parts with a length, a kind
+ * and 0xbb. The last part is the summary. The host decides which series of pulses is a radar
+ */
+enum { RADAR_0 = 0x19834, RADAR_1 = 0x19838, RADAR_ON = 0xe440a3d1, RADAR_OFF = 0x6440a500, RADAR_MORE = 0x1008ccff, RADAR_MORE_OFF = 0x100e1f78, RADAR_FILTER = 0x40002000, PULSE = 5, SUMMARY = 0xf8, PART = 0xbb };
+struct { uint32_t pulses, dropped, unknown; } radar_counts;
+void vdev_radar(uint32_t id, uint32_t on) { if (id < VDEVS) vdevs[id].radar = on; }
+/* an access point must listen for radar, and before it starts the host lets a monitor listen */
+static uint32_t radar_watched(void)
+{
+	for (uint32_t i = 0; i < VDEVS; i++) if (vdevs[i].on && vdevs[i].mhz && vdevs[i].radar && (vdevs[i].type == TYPE_AP || vdevs[i].type == TYPE_MONITOR)) return 1;
+	return 0;
+}
+static void radar_pulse(const struct rx *r)
+{
+	uint32_t size = r->radio_end[21] & 0xffff, at = 0;
+	const uint32_t *w = (const uint32_t *)r->data;
+
+	if (size > sizeof r->data) size = sizeof r->data;
+	while (at + 12 <= size) {
+		uint32_t head = w[at / 4], len = head & 0xffff;
+		if (head >> 24 != PART || len & 3) break;
+		if ((head >> 16 & 0xff) == SUMMARY) {
+			uint32_t more = w[at / 4 + 2];			/* lowest byte: how long, in 0.8 us. The host wants microseconds */
+			radar_counts.pulses++;
+			if (mbox_free() < 8) { radar_counts.dropped++; return; }
+			wmi_pulse(r->radio_end[16], r->radio_start[4] & 0xff, station_home(), w[at / 4 + 1], (more & ~0xffu) | ((more & 0xff) * 4 + 2) / 5);
+			return;
+		}
+		at += 4 + len;
+	}
+	radar_counts.unknown++;
+}
 /* There is only one address in the hardware, and a mask for the bits that count. With several interfaces those in which their addresses differ do not. Result: what to receive */
 static uint32_t addresses(void)
 {
@@ -98,6 +131,8 @@ static uint32_t addresses(void)
 		if (vdevs[i].type == TYPE_AP) { filter |= AP_FILTER; ap = IS_AP; }
 	}
 	radio_address(any->mac, v || any->type != TYPE_AP ? any->bssid : any->mac, v || any->type != TYPE_AP ? any->number : 0, mask);
+	if (radar_watched()) { filter |= RADAR_FILTER; put(RADAR_1, RADAR_MORE); put(RADAR_0, RADAR_ON); }
+	else if (get(RADAR_0) & 1) { put(RADAR_0, RADAR_OFF); put(RADAR_1, RADAR_MORE_OFF); }
 	put(OWN + 4, (get(OWN + 4) & ~IS_AP) | ap);				/* an access point does not take over the time of others */
 	return filter;
 }
@@ -965,6 +1000,7 @@ static void take(void)
 	uint32_t hears = 0, id = 0;
 	if (mbox_free() < 6 || !(r = receive_next())) return;		/* the rest of the buffers is for reports: see htt.c */
 	if (receive_waiting() > station_times.backlog) station_times.backlog = receive_waiting();
+	if ((r->radio_end[18] >> 8 & 0xff) == PULSE && radar_watched()) { radar_pulse(r); receive_done(); return; }
 	if (r->attention & DONE && r->radio_start[5] >> 24 == 8 && r->attention & 1) station_quality[!!(r->radio_start[6] & 0x80)][!!(r->attention & BAD)]++;
 	if (r->attention & BAD) station_bad.bad++; else station_bad.strength += r->radio_start[4] & 0xff;
 	if (!(r->attention & BAD) && r->attention & DONE) {

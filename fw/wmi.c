@@ -10,12 +10,12 @@ enum { EV_GONE = 0x6001, TAG_GONE = 43 };
 /* the host sleeps, see wake.c */
 enum { EV_WOKEN = 0x13001, EV_NEW_KEY = 0x19001, EV_FOUND = 0x18001, TAG_WOKEN = 49, TAG_NEW_KEY = 59, TAG_FOUND = 191 };
 enum { CMD_WAKE_PATTERN = 0x13001, CMD_WAKE_EVENTS = 0x13003, CMD_SLEEP, CMD_AWAKE, CMD_ADDRESSES = 0x17001, CMD_KEYS = 0x19001, KEYS_ON = 1 << 24, KEYS_OFF = 1 << 25, KEYS_STATUS = 1 << 26, CMD_SEEK = 0x18001, SEEK_BEGINS = 2, ROUTER_PATTERN = 6, LISTEN = 4 };
-enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_ECHO = 0x1d001, EV_PARTNER = 0x20001 };
+enum { EV_SERVICE_READY = 1, EV_READY = 2, EV_SERVICES_TOO = 3, EV_SCAN = 0x3001, EV_CHANNEL_INFO = 0x4002, EV_PULSE = 0x4003, EV_STARTED = 0x5001, EV_STOPPED = 0x5002, EV_KEY = 0x5003, EV_MANAGEMENT = 0x7001, EV_BEACON_SENT = 0x7004, EV_ECHO = 0x1d001, EV_PARTNER = 0x20001 };
 enum { CMD_INIT = 1, CMD_START_SCAN = 0x3001, CMD_STOP_SCAN = 0x3002, CMD_CHANNELS = 0x3003, CMD_VDEV_CREATE = 0x5001, CMD_VDEV_DELETE, CMD_VDEV_START, CMD_VDEV_RESTART, CMD_VDEV_UP, CMD_VDEV_STOP,
 	CMD_BEACON = 0x7003, CMD_ANSWER = 0x7007, CMD_VDEV_DOWN = 0x5007, CMD_VDEV_PARAM, CMD_KEY, CMD_ACCESS = 0x500d, CMD_PEER_CREATE = 0x6001, CMD_PEER_DELETE, CMD_PEER_PARAM = 0x6004, CMD_PEER_ASSOC, CMD_POWER_MODE = 0x9001, CMD_POWER_PARAM, CMD_SERVICE = 0xe001, CMD_SUSPEND = 0x11001, CMD_ECHO = 0x1d001, CMD_HANG = 0x1d008, STAND_STILL = 6 };
 _Static_assert(CMD_VDEV_STOP == 0x5006 && CMD_VDEV_PARAM == 0x5008 && CMD_KEY == 0x5009 && CMD_PEER_DELETE == 0x6002, "numbers that follow from the order");
 enum { TAG_ARRAY_U32 = 16, TAG_ARRAY_BYTES = 17, TAG_ARRAY_STRUCT = 18, TAG_ARRAY_FIXED = 19, TAG_CHANNEL_INFO = 38, TAG_CHANNEL = 80, TAG_SERVICES_TOO = 559, TAG_SERVICE_READY = 32, TAG_REG_CAPS = 33, TAG_READY = 35, TAG_SCAN_EVENT = 36, TAG_PARTNER = 202,
-	TAG_ROAM = 48, TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
+	TAG_ROAM = 48, TAG_PULSES = 39, TAG_BEACON_SENT = 222, TAG_MANAGEMENT = 44, TAG_START_SCAN = 77, TAG_STARTED = 40, TAG_STOPPED = 41, TAG_KEY = 42, TAG_ECHO = 54, TAG_VHT_RATES = 102 };
 enum { PEER_WIDTH = 4 };			/* parameter of CMD_PEER_PARAM: 0-2: 20, 40, 80 MHz */
 enum { VERSION = 0x01000000, ABI = 312 };
 static uint8_t *out, *start;
@@ -28,6 +28,13 @@ static void finish(void) { htc_send(EP_WMI, out - start); }
 static void zeros(uint32_t n) { while (n--) u32(0); }
 static void abi(void) { u32(VERSION); u32(ABI); u32(0x5f414351); u32(0x4c4d); u32(0); u32(0); }	/* "QCA_ML" */
 
+/* Whose rules apply, from the data of the board: 0x8000 and the number of a country (ISO 3166), here 826. Without one the driver takes those of the USA, and channels 12 and 13 are gone */
+static uint32_t region(void)
+{
+	enum { BOARD = 0x40a2e0, REGION = 12 };
+	const uint8_t *board = (const uint8_t *)get(BOARD);
+	return board ? get16(board + REGION) : 0;
+}
 void wmi_ready(void)
 {
 	enum { OTHER_ADDRESS = 155 - 128 };
@@ -48,7 +55,7 @@ void wmi_ready(void)
 	u32(0); u32(68); u32(1);			/* memory of the host, channels in a scan, board */
 	zeros(32 - 21);
 	part(TAG_REG_CAPS, 36);
-	u32(0); u32(0x210024); u32(0x833a); u32(63); u32(7); u32(2312); u32(2732); u32(4920); u32(6100);	/* from ... to, MHz: outside of it the driver switches the channels off */
+	u32(region()); u32(63); u32(7); u32(0xbc0); u32(0x1ff80d); u32(2312); u32(2732); u32(4920); u32(6100);	/* from ... to, MHz: outside of it the driver switches the channels off */
 	part(TAG_ARRAY_U32, 128);			/* services, four bits in each word */
 	u32(1); zeros(2); u32(1 << (13 - 12)); u32(1 << (16 - 16) | 1 << (17 - 16) | 1 << (18 - 16)); zeros(4); u32(1 << (36 - 36)); zeros(22);	/* 0: we send the beacons, 13: the host may sleep, 16: answers for its addresses, 17: searching by ourselves, 18: new keys, 36: direct links (TDLS) */
 	part(TAG_ARRAY_STRUCT, 0);
@@ -80,6 +87,27 @@ void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32
 	u32(snr); u32(NO_SIGNAL); u32(NO_SIGNAL); u32(NO_SIGNAL);
 	part(TAG_ARRAY_BYTES, (len + 3) & ~3u);
 	for (uint32_t i = 0; i < len; i += 4) u32(get32(frame + i));
+	finish();
+}
+/* The host counts these when the access point is about to change its channel, and changes it when the countdown in the beacons is over */
+void wmi_beacon_sent(uint32_t vdev)
+{
+	begin(EV_BEACON_SENT);
+	part(TAG_BEACON_SENT, 8);
+	u32(vdev); u32(0);
+	finish();
+}
+/* a pulse that may be one of a radar; the two words are the summary of the hardware */
+void wmi_pulse(uint32_t time, uint32_t strength, uint32_t mhz, uint32_t word0, uint32_t word1)
+{
+	enum { HEAD = 40, SUMMARY = 12, RADAR_PULSE = 5 };
+	begin(EV_PULSE);
+	part(TAG_PULSES, 16);
+	u32(1); u32(time); u32(0); u32(HEAD + SUMMARY);
+	part(TAG_ARRAY_BYTES, HEAD + SUMMARY);
+	u32(time); u32(mhz); u32(strength | 20 << 8 | RADAR_PULSE << 16);
+	u32(strength); u32(0x80); u32(0x80); u32(0x80); zeros(2); u32(SUMMARY);
+	u32(8 | 0xf8 << 16 | 0xbbu << 24); u32(word0); u32(word1);
 	finish();
 }
 /* no beacons of the access point any more */
@@ -190,8 +218,8 @@ static void start_vdev(uint8_t *c, uint8_t *end, uint32_t again)
 {
 	uint8_t *ch = c + get16(c - 4) + 4;
 	uint32_t failed = 1;
-	/* no access point where radar has to be avoided: we cannot recognize it yet */
-	if (ch + 24 <= end && !(vdev_is_ap(get32(c)) && get32(ch + 12) & RADAR)) failed = vdev_start(get32(c), get32(ch), get32(ch + 4), ch[12] & 0x3f, ch[18] / 2, ch[20]);
+	/* an access point on a channel with radar only starts after the host has listened for a minute, and we go on listening: radar_pulse() */
+	if (ch + 24 <= end) { vdev_radar(get32(c), !!(get32(ch + 12) & RADAR)); failed = vdev_start(get32(c), get32(ch), get32(ch + 4), ch[12] & 0x3f, ch[18] / 2, ch[20]); }
 	if (!failed && vdev_is_ap(get32(c))) ap_network(get32(c), get32(c + 8), get32(c + 12), get32(c + 16), c + 24, get32(c + 20));
 	answer(EV_STARTED, TAG_STARTED, get32(c), get32(c + 4), again, failed);
 }

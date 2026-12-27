@@ -47,6 +47,8 @@ void wmi_lost(uint32_t vdev);			/* no beacons any more */
 void wmi_partner_lost(uint32_t vdev, const uint8_t *mac);
 void wmi_gone(const uint8_t *mac);
 void wmi_channel_info(uint32_t mhz, uint32_t end, int32_t noise, uint32_t busy, uint32_t cycles);
+void wmi_beacon_sent(uint32_t vdev);				/* only while a change of the channel is announced */
+void wmi_pulse(uint32_t time, uint32_t strength, uint32_t mhz, uint32_t word0, uint32_t word1);	/* what may be a pulse of a radar */
 void wmi_management(const uint8_t *frame, uint32_t len, uint32_t channel, uint32_t snr);	/* passes a received management frame on */
 
 /* scan.c */
