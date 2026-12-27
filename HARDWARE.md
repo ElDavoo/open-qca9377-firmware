@@ -457,7 +457,16 @@ most. Linux only asks for it as a client on request; `kmod/uapsd.c` does so for 
 
 Access point, client Intel (Linux): 64 of 64 pings, 46,000 triggers in a night. Not tried: other clients, and what it saves in a real call.
 
-**Not done**: more than 17 clients, clients that only know 802.11b, channels where radar has to be avoided (refused: we do not recognize it yet).
+**Not done**: more than 17 clients, clients that only know 802.11b.
+
+**What Linux does not let the firmware do** (ath10k in 7.3, looked up in its source). Firmware alone cannot add these:
+
+| Feature | Where it ends |
+|---|---|
+| hotspot on channels with radar | `radar_detect_widths` and the reports of pulses only exist with `CONFIG_ATH10K_DFS_CERTIFIED`, and not at all in the combinations of interfaces for this family (`ath10k_tlv_if_comb`). cfg80211 then refuses the channel. We refuse it too |
+| channels of 5 and 10 MHz | needs `WIPHY_FLAG_SUPPORTS_5_10_MHZ`; no driver in this kernel sets it |
+| measuring distances (RTT, 802.11mc) | needs `pmsr_capa` and `start_pmsr`, ath10k has neither. The numbers of the commands are known (`WMI_TLV_RTT_MEASREQ_CMDID`) |
+| Wi-Fi Aware (NAN) | needs an interface of the type NAN, ath10k has none (`WMI_TLV_NAN_CMDID` is only a number there) |
 
 ## Sharing with Bluetooth
 
