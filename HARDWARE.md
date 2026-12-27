@@ -585,5 +585,7 @@ either: we pass on those that have changed and every tenth.
   - IQ: four tables of 16 values at `0x890`, `0x8d0`, `0x910`, `0x950` behind `0x19894`/`0x19898`, two signed numbers of 9 bits each. They can only be written and read back about 20 us after the baseband was stopped (`0x1a20c` = 0).
   - Without `0x198dc` bit 0 the IQ correction destroys everything above the slowest rate, and the baseband only starts reliably with it after a pulse of bit 1 of `0x1a20c`. Then it does no harm any more, but the tables have no effect either, even with
     large values. Something is still missing.
+  - Tried with the values that the closed firmware measured on the same channel (5180 MHz, 80 MHz, a phone next to the tablet, six turns with and without, 470,000 frames): the carrier leak correction (`0x1a2d8` bit 30, `0x1a2dc`-`0x1a2e8`,
+    `0x1a300`-`0x1a314`) makes no difference: MCS 6 93.3 against 93.1 %, MCS 7 53.9 against 52.6 %, MCS 8 and 9 never arrive. The numbers of the correction in the table of gain steps were not copied, that may be what is missing.
 - About 300 register values that the original sets differently from the ROM: most make no measurable difference.
 - Words 7, 8, 11, 12 and 56-63 of the send descriptor.
