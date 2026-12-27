@@ -98,6 +98,8 @@ __attribute__((no_sanitize("address"))) static void fresh(void)
 	for (size_t i = 0; i < nb; i++) ((volatile uint64_t *)b)[i] = 0;
 	now = 0; waiting = 0; busy = 0; memset(&transmit_stuck, 0, sizeof transmit_stuck);
 }
+uint32_t radio_slower;
+uint32_t on_air(uint32_t rate, uint32_t width, uint32_t len, uint32_t *symbols) { (void)rate; (void)width; *symbols = len / 24 + 1; return 20 + 4 * *symbols; }
 static const uint8_t own[6] = { 2, 0, 0, 0, 0, 1 }, point[6] = { 2, 0, 0, 0, 0, 2 }, other[6] = { 2, 0, 0, 0, 0, 3 }, hotspot[6] = { 2, 0, 0, 0, 0, 4 }, client[6] = { 2, 0, 0, 0, 0, 5 };
 static const uint8_t all[6] = { 255, 255, 255, 255, 255, 255 };
 static void message(void (*to)(uint8_t *, uint32_t), const uint8_t *d, uint32_t n) { uint8_t *m = malloc(n + 4); memcpy(m, d, n); memset(m + n, 0, 4); to(m, n); free(m); }
