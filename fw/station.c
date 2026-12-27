@@ -35,7 +35,7 @@ enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 enum { BEST_EFFORT, BACKGROUND, VIDEO, VOICE, CLASSES };
 static const uint8_t class_of[8] = { BEST_EFFORT, BACKGROUND, BACKGROUND, BEST_EFFORT, VIDEO, VIDEO, VOICE, VOICE }, tid_of[CLASSES] = { 0, 1, 5, 6 }, rank[CLASSES] = { VOICE, VIDEO, BEST_EFFORT, BACKGROUND };
 struct flow { uint8_t bundles, token; uint16_t next, window, gap, numbered; uint32_t skip, gap_at, asked, sent; uint64_t base; };
-static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, back, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
@@ -350,7 +350,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * Frames on their way. One, or a bundle, is with the hardware. What does not arrive comes again up to ROUNDS times: what disturbs is often over a few milliseconds later. The host gets
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
-enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, LONGEST_SHARED = 1500, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000 };
+enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, LONGEST_SHARED = 1500, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000, ASK_AGAIN = 2000000, DOZE = 3000000 };
 static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group, class, ends; } waiting[WAITING];
 /*
  * Frames for stations that sleep, and those for everybody if one of them does, are copied to here, so that the others do not have to wait. The host gets its place back at once. `order` is the
@@ -438,7 +438,7 @@ uint32_t station_send(uint32_t vdev, uint8_t *frame, uint32_t len, uint32_t tid,
 	secret = data && k && k->on && !plain;
 	if (secret && !(frame[4] & 1) && p->flags & PEER_QOS) {				/* the hardware encrypts. These have their own sequence numbers, without gaps */
 		struct flow *l = &p->flow[class];
-		if (l->bundles == BUNDLES_NO && class != VOICE && p->flags & PEER_HT && ++l->sent > 16) ask(p, class);	/* voice is little and does not wait for others */
+		if (l->bundles == BUNDLES_NO && class != VOICE && p->flags & PEER_HT && ++l->sent > 16 && (l->token < 3 || get(CLOCK) - l->asked > ASK_AGAIN)) ask(p, class);	/* voice is little and does not wait for others */
 		number(frame, l->next++);
 		frame[1] |= PROTECTED;
 		w = enqueue(vdev, p, frame, len, id, box);
@@ -532,9 +532,17 @@ static void clean(void)
 	for (uint32_t i = 0; i < HELD; i++) if (held[i].used && held[i].w.peer != 0xff && last - held[i].since > TOO_OLD) { hold_counts.old++; drop(&held[i]); }
 }
 /* what cannot be sent now leaves the queue. Only while the hardware has nothing of it */
+/* so long the oldest frame for a station waits here */
+static uint32_t waits(uint32_t peer)
+{
+	uint32_t now = get(CLOCK), most = 0;
+	for (uint32_t i = 0; i < HELD; i++) if (held[i].used && held[i].w.peer == peer && now - held[i].since > most) most = now - held[i].since;
+	return most;
+}
+static uint32_t others_awake(uint32_t peer) { for (uint32_t i = 0; i < PEERS; i++) if (peers[i].on && i + 1 != peer && !peers[i].sleeps && !same(peers[i].mac, vdevs[peers[i].vdev].mac)) return 1; return 0; }
 static void set_aside(void)
 {
-	uint32_t any = 0;
+	uint32_t any = 0, stay = 0;
 	for (uint32_t i = 0; i < PEERS; i++) any |= peers[i].on && peers[i].sleeps;
 	if (!any) return;
 	for (uint32_t i = 0, n = count; i < n; i++) {
@@ -543,8 +551,12 @@ static void set_aside(void)
 		struct held *h = 0;
 		if (w->done || w->urgent || !p || !(w->group ? w->data && vdevs[w->vdev].type == TYPE_AP && sleepers(w->vdev) : p->sleeps)) continue;
 		for (uint32_t k = 0; k < HELD && !h; k++) if (!held[k].used) h = &held[k];
-		if (!h) { hold_counts.full++; w->done = 2; continue; }			/* no room: the newest are lost */
-		h->w = *w; h->w.frame = h->room + 8; h->w.number = OURS; h->w.rounds = 0; h->w.id = w->id & HTT_REPORT ? w->id : 0;
+		if (!h) {				/* no room: they stay here, so the host soon gets no more credits and waits. But only for a moment, and others must not suffer: then the newest are lost */
+			if (w->group || waits(w->peer) > DOZE || (++stay > STATION_ROOM / 2 && others_awake(w->peer))) { hold_counts.full++; w->done = 2; }
+			continue;
+		}
+		if (w->flag) *w->flag = 0;					/* the copy is enough: whoever made it may use its place again */
+		h->w = *w; h->w.flag = 0; h->w.frame = h->room + 8; h->w.number = OURS; h->w.rounds = 0; h->w.id = w->id & HTT_REPORT ? w->id : 0;
 		copy(h->w.frame, w->frame, w->len);
 		h->used = 1; h->since = get(CLOCK); hold_counts.held++;
 		if (w->ends) { h->w.frame[24] &= ~LAST; h->w.ends = 0; p->serving = 0; }
@@ -589,11 +601,39 @@ void station_waiting(uint32_t vdev, uint8_t *map, uint32_t *group)
 }
 void station_release_group(uint32_t vdev) { hold_counts.group++; release(vdev, 0, HELD, 1, ALL_CLASSES); }
 /* a frame from a station says whether it sleeps after it */
+#ifdef EXPERIMENT
+struct { uint32_t n, last[48][3]; } doze_log;
+uint32_t doze_frame;
+#define DOZE_LOG() do { uint32_t *l_ = doze_log.last[doze_log.n++ % 48]; l_[0] = get(CLOCK); l_[1] = !!on << 16 | doze_frame; l_[2] = count; } while (0)
+#else
+#define DOZE_LOG() do { } while (0)
+#endif
 static void sleeping(struct peer *p, uint32_t on)
 {
 	if (!p || vdevs[p->vdev].type != TYPE_AP || p->sleeps == !!on) return;
 	p->sleeps = !!on; p->serving = 0;
-	if (!on) release(p->vdev, p - peers + 1, HELD, 0, ALL_CLASSES);
+	DOZE_LOG();
+	if (!on) p->back = 1;
+}
+/* a station is awake again: what was held for it goes to the front, before what came later. Only while the hardware has nothing of the queue */
+static void welcome(void)
+{
+	for (uint32_t k = 0; k < PEERS; k++) {
+		struct held *h;
+		uint32_t n = 0, at;
+		if (!peers[k].back) continue;
+		peers[k].back = 0;
+		if (!peers[k].on || peers[k].sleeps) continue;
+		for (uint32_t i = 0; i < HELD; i++) n += held[i].used && held[i].w.peer == k + 1 && !held[i].w.group;
+		if (n > WAITING - 1 - count) n = WAITING - 1 - count;
+		first = (first + WAITING - n) % WAITING; count += n;
+		for (at = 0; at < n && (h = oldest(peers[k].vdev, k + 1, ALL_CLASSES)); at++) {
+			struct waiting *w = behind(at);
+			*w = h->w; w->urgent = 0; w->done = 0; w->frame[1] &= ~MORE; w->flag = (uint8_t *)&h->used;
+			h->w.peer = 0xff; h->w.group = 0;
+			hold_counts.released++;
+		}
+	}
 }
 /* "I have seen in the beacon that there is something for me" */
 static void give(struct peer *p)
@@ -714,7 +754,7 @@ static void begin(struct waiting *w, struct peer *p)
 		if (x->done) continue;
 		if (x != w) {
 			if (!bundle || flight_n == TX_MOST) break;
-			if (x->peer != w->peer || x->group || x->class != w->class) continue;		/* for others */
+			if (x->peer != w->peer || x->group || x->class != w->class || (x->urgent != w->urgent && p->sleeps)) continue;		/* for others, or it is asleep and did not ask for it */
 			if (!x->secret) break;
 			bytes += bundle_bytes(x->len);
 			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window || (uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) < start) break;		/* the last one: a new block of packet numbers */
@@ -801,6 +841,7 @@ static void skip(void)
 		return;
 	}
 }
+static uint32_t not_now(const struct waiting *w, const struct peer *p) { return p && (w->group ? w->data && vdevs[w->vdev].type == TYPE_AP && sleepers(w->vdev) : p->sleeps); }
 enum { PATIENCE = 8 };
 uint32_t class_counts[CLASSES];
 enum { GATHER = 2000, FEW = 8 };					/* microseconds; frames */
@@ -808,6 +849,7 @@ static void send_run(void)
 {
 	struct waiting *w = &waiting[first];
 	struct peer *p;
+	if (!count) welcome();
 	if (!count) { SHARE(empty); return; }
 	if (mbox_free() < 3) return;
 	transmit_stuck.soon = bluetooth_active();
@@ -816,19 +858,19 @@ static void send_run(void)
 	if (transmit_stuck.row >= 2) { transmit_stuck.row = 0; transmit_stuck.again++; station_leave(); station_return(); }
 	if (!count) return;
 	bluetooth_divide(0);
-	set_aside(); skip();
+	welcome(); set_aside(); skip();
 	static uint32_t ahead;						/* so often in a row somebody less important had to wait */
 	static uint32_t began, last;					/* when the last transmission began, and how many waited then */
 	for (uint32_t k = 0; k < 1 + CLASSES; k++) {			/* first those that cannot wait, then by class; but now and then the other way round, so that nobody starves */
 		uint32_t class = k ? rank[ahead < PATIENCE ? k - 1 : CLASSES - k] : 0;
 		for (uint32_t i = 0; i < count; i++) {
 			w = behind(i); p = peer_for(w);
-			if (w->done || (k ? w->class != class : !w->urgent)) continue;
+			if (w->done || (k ? w->class != class || (!w->urgent && not_now(w, p)) : !w->urgent)) continue;
 			if (w->secret && !(p && p->pair.on)) { finished(w, 1); return; }	/* the key is gone: never send it in the clear */
 			struct flow *l = p ? &p->flow[w->class] : 0;
 			if (w->secret && l->bundles == BUNDLES_ASKED) {
 				if (get(CLOCK) - l->asked < ANSWER_TIME) continue;
-				l->bundles = l->token < 3 ? BUNDLES_NO : BUNDLES_REFUSED; l->sent = 0;
+				l->bundles = BUNDLES_NO; l->sent = 0;		/* after the third time only now and then */
 			}
 			if (k) { uint32_t others = 0; for (uint32_t n = 0; n < count; n++) others |= !behind(n)->done && behind(n)->class != class; ahead = !others || ahead >= PATIENCE ? 0 : ahead + 1; }
 			/* After a pause a frame goes at once. While they keep coming, few wait a moment for more: each transmission has a price in time and battery that does not depend on its length */
@@ -875,6 +917,9 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 	alive(p);
 	if ((f[1] & 3) == TO_AP) {
 		uint32_t before = p && p->sleeps;
+#ifdef EXPERIMENT
+		doze_frame = f[0] | f[1] << 8;
+#endif
 		sleeping(p, f[1] & SLEEPS);
 		if (before && f[0] & QOS && len >= 26 && !(f[1] & AGAIN && p->last[f[24] & 7] == number)) trigger(p, f[24] & 7);
 	}
@@ -947,6 +992,9 @@ static void take(void)
 			struct peer *p = peer_of(f + 10);
 			len -= CHECKSUM;
 			if (f[0] == SEARCHES) { if (ap_on() && ap_request(f, len)) goto deliver; goto next; }
+#ifdef EXPERIMENT
+			doze_frame = f[0] | f[1] << 8;
+#endif
 			if (to && f[0] != 0x80) sleeping(p, f[1] & SLEEPS);
 			if (f[1] & PROTECTED && f[0] != 0xb0 && (f[4] & 1 || !p || !p->pair.on || len < 40 || !decrypt(r, &p->pair, f, 24, len - 40))) station_counts.undecryptable++;
 			else if (f[1] & PROTECTED && f[0] != 0xb0 && !++station_counts.shown) ;

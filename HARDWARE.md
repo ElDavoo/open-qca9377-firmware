@@ -100,7 +100,17 @@ and up, length below. After giving back descriptors, a write to the control regi
 - **Never give the host more than 20 credits of 1792 bytes at once.** It puts up to 32 messages into one transfer. A transfer has to end at the end of the mailbox's address range, so the driver begins that much before the end. Mailbox 1 has
   36 KB, 32 messages are 56 KB: it begins in the range of mailbox 0, and all these frames arrive there. (This is a fault of Linux's `ath10k_htc_send_bundle_skbs()`, seen in 7.3.)
 - **Better: change mailboxes.** The driver sets bit 0 of `hi_acs_flags` (`0x4008c0`). If the firmware sets bit 16 before it starts, frames come through mailbox 0, which has 56 KB, exactly the 32 messages, and commands through
-  mailbox 1. The messages that connect the services stay in mailbox 0. With 32 credits instead of 20: 89 instead of 85 Mbit/s.
+  mailbox 1. The messages that connect the services stay in mailbox 0. With 32 credits instead of 20: 89 instead of 85 Mbit/s. A credit is only a promise of a buffer: with 60 of them, more than two transfers' worth, the host never waits for new ones (36 KB of messages at once are the limit for mailbox 1, not for mailbox 0).
+
+### Receiving at full speed
+
+What limits TCP to the tablet at 97 Mbit/s, while the closed firmware reaches 104 to 112? Measured with counters in the firmware (`-DEXPERIMENT`, `mbox_share`), 27 December 2026:
+
+- 550 transfers/s with 14.5 messages each; 82 % of them are full (16). The host reads during 91 % of the time: **the bus is the limit**, not the radio and not the processor of the chip. (Copying a frame into the message took 39.5 us byte by byte, a third of the processor's time, and 12.7 us with whole words: worth having, but it changed the speed by 2 % only.)
+- With UDP alone the host takes 10,100 messages/s, with TCP 8,300: the difference is its own acknowledgements, which go over the same bus.
+- The phone sees one acknowledgement for 6.2 packets, with the closed firmware for 8.6, and the tablet has 4,650 interrupts/s instead of 3,350.
+
+Tried without success: collecting messages for longer (14 and 16 instead of 12), acknowledgements for longer (4 ms instead of 2), a short message in front that claims the length of the longest one, so that data can follow it in the same bundle, and a second bundle that waits behind the first (95 to 98 Mbit/s, as before). What the closed firmware probably does in addition: it announces the next bundle in the trailer of the one before (records 2 and 3, "lookahead"), so that the driver takes several in one go and Linux joins more packets before it answers. That needs room for three bundles, 86 KB, which we do not have.
 
 ### Bundles
 
@@ -434,6 +444,8 @@ frames for everybody after it; ours sends them with the ordinary queue as soon a
 
 **Bits of word 13** below the transmit power: 16 nobody acknowledges, 24 the time goes into the frame (answers to searches, together with bit 6), 22-23 beacons. Data for everybody has `0x10060`.
 
+**Asking for bundles.** A client may leave the request (ADDBA) unanswered, for example because it sleeps. Ask again every 2 s: a firmware that gives up after three times sends every frame alone until the next connection, 12 instead of 95 Mbit/s.
+
 **Data for everybody must have a rate that the beacon calls basic**, otherwise clients may ignore it. The driver says which (`VDEV_SET_PARAM` `0x15` management, `0x1f` everybody, `0x20` groups), with the same numbers as in the descriptor.
 
 **The filter** `0x1803c` is `0x184297`: also requests of those who search, and PS-Poll. `0x18004` bit 16: we are the access point, do not take over the time of others. With several interfaces `0x180e0` / `0x180e4` has the bits of the address that count.
@@ -442,7 +454,7 @@ frames for everybody after it; ours sends them with the ordinary queue as soon a
 number of beacons until the next DTIM, period, bit 0 of the third byte if something for everybody follows, then a bit for each client that sleeps and has frames waiting. Keys for everybody are installed for our own address.
 Event `0x6001` tells the host that a client does not answer any more.
 
-**Clients that sleep** say so with a bit in each frame. What is for them is copied to a store of its own (24 frames), so that nobody else has to wait, and leaves when they wake up or ask for one frame (PS-Poll); nothing waits longer than 8 s. If any of
+**Clients that sleep** say so with a bit in each frame. What is for them is copied to a store of its own (24 frames), so that nobody else has to wait, and leaves in front of everything else when they wake up or ask for one frame (PS-Poll). When the store is full the next ones stay in the queue: a phone that dozes during a transfer takes up to 1.2 s to come back, and throwing its frames away costs TCP far more than waiting. Nothing waits longer than 3 s then, otherwise 8 s. If any of
 them sleeps, frames for everybody wait for the beacon with count 0. Phones do not wake up for each of these: a Galaxy Note 4 hears between none and half of the single broadcasts, with the closed firmware just as with ours.
 
 **U-APSD** (IEEE 802.11, 11.2.3.5). The host names the classes with `0xe001` (`AP_PS_PEER_PARAM`: vdev, address, 0, two bits for each class: delivered, triggers; or 1 and the length of a

@@ -37,7 +37,7 @@ void htt_rate(const uint32_t *start);
 void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number);
 void htt_secret(uint32_t peer, uint32_t on);
 void htt_sent(uint32_t id, uint32_t result);
-enum { HTT_REPORT = 1 << 16 };
+enum { HTT_REPORT = 1 << 16, HTT_SENT = 7 };			/* HTT_SENT: kind of the message "these frames were sent" */
 void htt_report(uint32_t id, uint32_t result);		/* only tells the host, without a place */
 void wmi_ready(void);
 void wmi_receive(uint8_t *m, uint32_t len);

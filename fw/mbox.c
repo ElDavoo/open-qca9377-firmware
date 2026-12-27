@@ -73,12 +73,19 @@ void mbox_done(uint32_t box, uint32_t number)
  * For each message the host needs an interrupt and some registers, 2-3 ms in all. So whatever comes up while it is still busy goes out together afterwards: the header of the
  * first message says how many more follow, and the host reads them in one go. It takes the length of the first for all: only what is not longer can come along.
  */
+#ifdef EXPERIMENT
+struct { uint32_t transfers, messages, empty, longer, other, full, reading, resting; } mbox_share;	/* why bundles end; microseconds: the host reads, nothing on the way */
+#endif
 void mbox_run(void)
 {
 	static uint32_t began, last;					/* when the last transfer began, and with how many messages */
 	uint32_t n, most, i;
 	barrier();
 	while (tx_tail != tx_ready && !(tx[tx_tail].ctl & DESC_OWN)) tx_tail = (tx_tail + 1) % (TX + 1);
+#ifdef EXPERIMENT
+	static uint32_t since, reads;
+	if (reads && tx_tail == tx_ready) { mbox_share.reading += get(CLOCK) - since; since = get(CLOCK); reads = 0; }
+#endif
 	if (tx_tail != tx_ready || tx_ready == tx_head || (held && tx_ready == held_from)) return;
 	/* After a pause a message goes at once. While many come they are collected for a moment: each transfer costs the host five interrupts, and the battery feels it */
 	n = (tx_head + TX + 1 - tx_ready) % (TX + 1);
@@ -88,6 +95,10 @@ void mbox_run(void)
 	/* the driver gives all messages of a bundle to the endpoint of the first one (first byte). Those of endpoint 0 go alone: it only looks at the first whether there is more than credits */
 	uint32_t ep = *(uint8_t *)tx[tx_ready].buf;
 	for (n = 1; mbox_bundles && n <= BUNDLE; n++) { i = (tx_ready + n) % (TX + 1); if (i == tx_head || (held && i == held_from) || tx_len[i] > most || !ep || *(uint8_t *)tx[i].buf != ep) break; }
+#ifdef EXPERIMENT
+	mbox_share.resting += get(CLOCK) - since; since = get(CLOCK); reads = 1; mbox_share.transfers++; mbox_share.messages += n;
+	if (n > BUNDLE) mbox_share.full++; else if (!mbox_bundles) mbox_share.other++; else if (i == tx_head) mbox_share.empty++; else if (tx_len[i] > most) mbox_share.longer++; else mbox_share.other++;
+#endif
 	((uint8_t *)tx[tx_ready].buf)[1] |= (n - 1) << 4;
 	for (i = n; i--;) tx[(tx_ready + i) % (TX + 1)].ctl = DESC_OWN | DESC_END | most;
 	barrier();

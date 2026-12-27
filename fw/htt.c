@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* HTT, the host's protocol for data packets */
 #include "fw.h"
+#include "copy.h"
 #include "station.h"
-enum { H2T_VERSION = 0, H2T_FRAME = 1, T2H_VERSION = 0, T2H_FRAME = 1, T2H_PEER = 3, T2H_NO_PEER = 4, T2H_SENT = 7, T2H_SECRET = 0x0b, T2H_CREDITS = 0x0f, REPORT = HTT_REPORT };
+enum { H2T_VERSION = 0, H2T_FRAME = 1, T2H_VERSION = 0, T2H_FRAME = 1, T2H_PEER = 3, T2H_NO_PEER = 4, T2H_SENT = HTT_SENT, T2H_SECRET = 0x0b, T2H_CREDITS = 0x0f, REPORT = HTT_REPORT };
 enum { FRAME_HEAD = 16, NOT_ENCRYPTED = 1 << 2, NO_TID = 1 << 7, CHECKSUM = 1 << 14, WANTS_REPORT = 1 << 15 };
 /* a station gets a number, with which the host knows it from now on; or loses it */
 void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on)
@@ -34,7 +35,7 @@ void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t str
 	put32(m + 52, 1 | 1 << 8);
 	if (number) { put32(m + HEAD, 1 << 12); put32(m + HEAD + 4, number); put32(m + HEAD + 8, number >> 32); }
 	m += HEAD + DESCRIPTION;
-	for (uint32_t i = 0; i < len; i++) m[i] = frame[i];
+	copy_words(m, frame, len);
 	htc_send(EP_HTT, HEAD + DESCRIPTION + len);
 }
 /*
@@ -42,9 +43,10 @@ void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t str
  * overflow after a tenth of a second and the frame be lost). A place is free again when its frame is done. Only for the frames of logging in and out the host wants to know what became of
  * them: result 0: acknowledged, 1: thrown away, 2: no answer.
  * Never more than AT_ONCE for the host: the driver puts up to 32 messages, 1792 bytes each, into one transfer, which has to end where the mailbox ends. But mailbox 1 has only 36 KB: a
- * longer one begins in the space of mailbox 0 and all its frames end up there. Mailbox 0 has 56 KB, enough for all 32.
+ * longer one begins in the space of mailbox 0 and all its frames end up there. Mailbox 0 has 56 KB, enough for all 32. There it may have more: it begins a new transfer after 32, and with only 32
+ * credits it stood still while they came back (measured with UDP: 7800 frames a second instead of 9000).
  */
-#define AT_ONCE ((mbox_frames ? 36u : 56u) * 1024 / HTC_ROOM)
+#define AT_ONCE (mbox_frames ? 36u * 1024 / HTC_ROOM : STATION_ROOM - 4)
 static uint32_t back;						/* places that are free and not promised to the host */
 struct { uint32_t given, came, frames, thrown, messages; } htt_counts;
 void htt_sent(uint32_t id, uint32_t result)
