@@ -88,7 +88,7 @@ cmd wifi start-softap myname wpa2 mypassword -f 2437
 cmd wifi start-softap myname wpa2 mypassword -b 5 -w 40
 ```
 
-Channels with radar (5260 to 5720 MHz) and distances (RTT, 802.11mc) work with a changed driver, channels of 5 or 10 MHz and Wi-Fi Aware (NAN) need one too: see [`HARDWARE.md`](HARDWARE.md). Radar detection is not certified and off by default: check the law of your country.
+Channels with radar (5260 to 5720 MHz), distances (RTT, 802.11mc) and channels of 5 or 10 MHz (only sending is tested) work with a changed driver, Wi-Fi Aware (NAN) needs one too: see [`HARDWARE.md`](HARDWARE.md). Radar detection is not certified and off by default: check the law of your country.
 
 **A fault in Linux can stop the whole tablet.** The driver for the SDIO controller (`dw_mmc`) sometimes keeps back the last bytes of a transfer, depending on where the buffer lies in memory; then an interrupt comes 125,000 times a second and the
 kernel gives up after 45 s. It has nothing to do with the firmware, but so far we have only seen it with ours, as a hotspot: once every one or two starts on 5200 MHz. `kmod/piofix.c` corrects it in a running kernel; the correction for Linux itself is [here](https://github.com/alessandro-fontana/linux-exynos7870/pulls).

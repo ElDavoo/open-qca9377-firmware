@@ -187,7 +187,9 @@ enum { RATE_POWER = 0x40a310, RATE_POWER_NOW = 0x40a308, BOARD = 0x40a2e0, BOARD
 void rom_power_rates(struct channel *, uint16_t *, uint32_t, uint32_t), rom_power_table(struct channel *, uint16_t *), rom_power_way(uint32_t), rom_power_open_loop(void), rom_power_temperature(struct channel *);
 static struct channel power_channel;
 static uint8_t allowed_dbm, allowed_gain;				/* nothing until the host says so: then nothing is sent */
-void radio_allowed(uint32_t dbm, uint32_t gain) { allowed_dbm = dbm; allowed_gain = gain; }
+/* channels of 10 and 5 MHz: half and a quarter of the power, so that no more of it falls on each MHz */
+uint32_t radio_slower;
+void radio_allowed(uint32_t dbm, uint32_t gain) { allowed_dbm = dbm > 3 * radio_slower ? dbm - 3 * radio_slower : 0; allowed_gain = gain; }
 /*
  * Half dBm for a rate as in transmit.h, width 0-2: 20, 40, 80 MHz. The table: 4 rates 802.11b, 8 OFDM; HT 20 MHz with one stream (8) and two (8), the same for 40; VHT 20 MHz with one
  * stream (10) and two (10), the same for 40 and 80
@@ -366,6 +368,24 @@ void radio_adapt(void)
 enum { SHARE = 0xf0ac, SHARE_2G = 0x1f6d, SHARE_5G = 0x81d6d, SHARE2 = 0xf148, SHARE2_ON = 0x12080003 };
 /* neither in the ROM's tables nor in the newer ones; the original has them set while it runs. ath9k calls the first one AR_PHY_CCA_CTRL_0. Beacons are 8 to 9 dB stronger with them */
 enum { BUSY_LEVELS = 0x19e20, BUSY_LEVELS_2G = 0xa6bbbce, GAIN_WAY = 0x19e6c, GAIN_WAY_BOTH = 4 };
+/*
+ * Channels of 10 and 5 MHz: the clock of baseband and MAC goes at half or a quarter of its speed, and everything takes twice or four times as long. What counts in this clock has to know that: the
+ * microseconds, and the pauses, which are not twice as long. Values as in ath9k's ath9k_hw_init_global_settings. The answer to a frame waits 2 us less, as there
+ */
+static void slower(void)
+{
+	enum { MODE = 0x1a208, HALF = 0x20, QUARTER = 0x40, PER_US = 0x1801c, SLOT = 0x11070, ANSWER = 0x11030, AFTER_BAD = 0x110b0, PATIENCE = 0x18014, MHZ = 88, TX_DELAY = 0x1ff << 14, RX_DELAY = 0x3f << 23 };
+	static const uint16_t us[3][4] = { { 9, 14, 92, 30 }, { 13, 30, 175, 61 }, { 21, 62, 340, 117 } };		/* slot, answer, after a damaged frame, how long to wait for an answer */
+	static uint32_t was, usual;
+	uint32_t n = radio_slower, mhz = MHZ >> n;
+
+	if (!n && !was) return;
+	if (!usual) usual = get(PER_US);
+	change(MODE, HALF | QUARTER, n == 1 ? HALF : n == 2 ? QUARTER : 0);
+	if (n) put(PER_US, (usual & ~(0x7fu | TX_DELAY | RX_DELAY)) | (mhz - 1) | ((usual & TX_DELAY) << n & TX_DELAY) | RX_DELAY); else put(PER_US, usual);
+	put(SLOT, us[n][0] * mhz); put(ANSWER, us[n][1] * mhz); put(AFTER_BAD, us[n][2] * mhz); put(PATIENCE, us[n][3] * mhz << 16 | us[n][3] * mhz);
+	was = n;
+}
 uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 {
 	static uint32_t started;
@@ -379,6 +399,7 @@ uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 	if (freq < 3000) put(BUSY_LEVELS, BUSY_LEVELS_2G);
 	put(GAIN_WAY, GAIN_WAY_BOTH);
 	immunity(radio_immunity.level < USUAL ? USUAL : radio_immunity.level);
+	slower();
 	put(BASEBAND, 0); rom_delay(10); put(BASEBAND, 1);
 	return 1;
 }

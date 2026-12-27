@@ -64,5 +64,6 @@ void transmit_beacon_start(void), transmit_beacon_stop(void);
 void transmit_beacon(const uint8_t *frame, uint32_t len, uint32_t rate);
 uint32_t transmit_beacon_done(void);
 uint32_t bits_per_symbol(uint32_t rate, uint32_t width);		/* HT and VHT, one stream; 0: does not exist */
+uint32_t on_air(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbols);	/* the same with channels of 5 and 10 MHz */
 uint32_t airtime(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbols);
 #endif

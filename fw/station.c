@@ -792,7 +792,7 @@ static void begin(struct waiting *w, struct peer *p)
 			if (x->peer != w->peer || x->group || x->class != w->class || (x->urgent != w->urgent && p->sleeps)) continue;		/* for others, or it is asleep and did not ask for it */
 			if (!x->secret) break;
 			bytes += bundle_bytes(x->len);
-			if ((!vht && bytes > MOST_BYTES_HT) || airtime(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window || (uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) < start) break;		/* the last one: a new block of packet numbers */
+			if ((!vht && bytes > MOST_BYTES_HT) || on_air(plan.rate[0], plan.width, bytes, &symbols) > limit || (((uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) - start) & 0xfff) >= p->flow[w->class].window || (uint32_t)(x->frame[22] >> 4 | x->frame[23] << 4) < start) break;		/* the last one: a new block of packet numbers */
 		} else bytes += bundle_bytes(x->len);
 		if (x->rounds++) x->frame[1] |= AGAIN;
 		if (x->secret && vdevs[x->vdev].type == TYPE_STATION) x->frame[1] = (x->frame[1] & ~SLEEPS) | sleeps;
@@ -804,7 +804,7 @@ static void begin(struct waiting *w, struct peer *p)
 	transmit_bundle(frames, flight_n, &plan, &secret);
 	SHARE(build);
 #ifdef EXPERIMENT
-	station_share.n++; station_share.waiting += count; station_share.air += airtime(plan.rate[0], plan.width, bytes, &symbols); station_share.frames += flight_n;
+	station_share.n++; station_share.waiting += count; station_share.air += on_air(plan.rate[0], plan.width, bytes, &symbols); station_share.frames += flight_n;
 #endif
 }
 /* looks whether the hardware has finished, and what became of it; 0: still at it */

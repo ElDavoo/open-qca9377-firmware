@@ -63,6 +63,7 @@ void transmit_start(void)
 	put(QUEUE_RETRY + 4 * QUEUE, 0x8200a);
 	put(QUEUE_MODE + 4 * QUEUE, 0xa00);
 }
+uint32_t on_air(uint32_t rate, uint32_t width, uint32_t bytes, uint32_t *symbols) { return airtime(rate, width, bytes, symbols) << radio_slower; }
 void transmit_access(const struct access *a)
 {
 	uint32_t v = a->most ? (uint32_t)a->pause << 20 | a->most << 10 | a->least : USUAL_ACCESS;
@@ -90,7 +91,7 @@ static void go(struct tx *d, const struct tx_plan *plan, uint32_t power, const u
 			uint32_t size = (frame[k] + 3) & ~3u;
 			bytes[k] = sum + frame[k]; sum += size < 4 * room + 4 && bundle ? 4 * room + 4 : size;
 		}
-		while ((time = airtime(rate, width, bytes[many - 1], &symbols)) > TX_LONGEST && many > 1) many--;
+		while ((time = on_air(rate, width, bytes[many - 1], &symbols)) > TX_LONGEST && many > 1) many--;
 		d->tries |= 1u << (24 + 4 * i + width);
 		r->time = (power ? power : radio_power_wide(rate, width)) << 20 | 1 << 16 | time;
 		r->rate = (rate & 0xff) << 24; r->length = symbols << 20 | bytes[many - 1];
@@ -237,7 +238,7 @@ uint32_t transmit_beacon_done(void) { barrier(); return !beacon_given || beacon_
 void transmit_beacon(const uint8_t *f, uint32_t len, uint32_t rate)
 {
 	struct tx *d = &beacon_descriptor;
-	uint32_t symbols, time = airtime(rate, WIDTH_20, len + 4, &symbols);
+	uint32_t symbols, time = on_air(rate, WIDTH_20, len + 4, &symbols);
 	rom_memset(d, 0, sizeof *d); rom_memset(&beacon_report, 0, sizeof beacon_report);
 	beacon_piece = (struct tx_piece){ (uint32_t)f, len, 0, 0 }; beacon_part = (struct tx_part){ (uint32_t)&beacon_piece, 0, 0x0c03 << 16 | len, 0x00100000, 0 };
 	d->report = (uint32_t)&beacon_report; d->w54 = 1u << 31; d->w55 = 8; d->list = (uint32_t)&beacon_part; d->key_record = (uint32_t)open_key;

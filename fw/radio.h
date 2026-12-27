@@ -21,6 +21,7 @@ int radio_init(void);					/* 1: works */
 uint32_t radio_channel(uint32_t freq);
 /* mode as the host gives it: 1 11g, 5 HT with 20, 7 with 40 MHz; 0 11a, 4, 6, 8-10 the same and VHT at 5 GHz. middle: of the whole width */
 uint32_t radio_tune_wide(uint32_t freq, uint32_t middle, uint32_t mode);
+extern uint32_t radio_slower;			/* 0: usual, 1: 10 MHz instead of 20, 2: 5 MHz; from the next channel on */
 uint32_t radio_mode_mhz(uint32_t mode);
 extern uint32_t radio_width;		/* 20, 40, 80 */
 uint32_t radio_strength(uint32_t raw, uint32_t wide);	/* what the receiver says, as the host wants it: dB over -95 dBm; wide: 0-2: 20, 40, 80 MHz */

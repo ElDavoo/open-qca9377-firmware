@@ -477,7 +477,7 @@ Access point, client Intel (Linux): 64 of 64 pings, 46,000 triggers in a night. 
 |---|---|---|
 | hotspot on channels with radar | `radar_detect_widths` and the reports of pulses only exist with `CONFIG_ATH10K_DFS_CERTIFIED`, and not at all in the combinations of interfaces for this family (`ath10k_tlv_if_comb`) | works, module option `dfs=1`, see below. **Not certified** |
 | measuring distances (RTT, 802.11mc) | needs `pmsr_capa` and `start_pmsr`, ath10k has neither | works as the asking side, see below |
-| channels of 5 and 10 MHz | needs `WIPHY_FLAG_SUPPORTS_5_10_MHZ`; no driver in this kernel sets it | |
+| channels of 5 and 10 MHz | cfg80211 refuses them: "5/10 MHz not supported any more" | sending works, module option `chanbw=10` or `5`, see below |
 | Wi-Fi Aware (NAN) | needs an interface of the type NAN, ath10k has none (`WMI_TLV_NAN_CMDID` is only a number there) | |
 
 **Radar.** The baseband has the detector of the AR9300 family, `ar9003_hw_set_radar_params` in ath9k, at `0x19834` and `0x19838`:
@@ -492,6 +492,10 @@ Access point, client Intel (Linux): 64 of 64 pings, 46,000 triggers in a night. 
 **Changing the channel of a hotspot.** With beacons from the firmware the host waits for event `0x7004` (interface, 0) after each beacon while a change is announced (element 37 or 60). Without it the countdown never ends and the hotspot stays where it is.
 
 **Region.** The first word of the capabilities is the region of the board data (bytes 12 and 13; `0x8000` and the number of a country, here 826). A 0 there makes the driver take the rules of the USA for good, whatever country the host is in: no channels 12 and 13.
+
+**Channels of 10 and 5 MHz.** Bits `0x20` and `0x40` of the baseband's mode `0x1a208` (in ath9k `AR_PHY_MODE_HALF` and `_QUARTER`) divide the clock of baseband and MAC by 2 and 4: 88, 44, 22 MHz. Then `0x1801c` has to say how many cycles a microsecond has
+(lowest 7 bits, minus 1: 87, 43, 21), or all clocks and timers of the chip go slow too. `0x11070` slot, `0x11030` answer, `0x110b0` after a damaged frame, `0x18014` waiting for an answer: in cycles. For Linux it is a channel of 20 MHz, all channels are narrow, also when
+searching, and the power is 3 and 6 dB less. Measured with a hotspot on 5180 MHz, time on the air in 102.4 ms: 235, 486 and 972 us. A computer sees it in 3 of 3 searches with 20 MHz and in none with 10. **Not tested**: receiving, for lack of a second device that can do it.
 
 **Distances.** An access point with 802.11mc measures them itself; our part is to answer each frame. The hardware sends the acknowledgement a constant time after the end of a frame, and frames without 802.11n last a multiple of 4 us. So `t4 - t1` modulo 4 us is
 twice the time of flight and a constant, 334 ns with an Intel CNVi card. 40 of 40 measurements side by side on 2.4 GHz, 7 frames each: standard deviation 0.6 m. **Not tested**: larger distances, 5 GHz, other access points (the constant contains their delays).

@@ -2,6 +2,7 @@
 /* WMI, commands of the host and our events: u32 number, then tagged parts: u16 length, u16 tag, contents */
 #include "fw.h"
 #include "station.h"
+#include "radio.h"
 #include "transmit.h"
 #include "ap.h"
 #include "wake.h"
@@ -180,6 +181,7 @@ static void channels(const uint8_t *p, const uint8_t *end)
 {
 	uint32_t n, i = 0;
 	const uint8_t *c = next(&p, end, TAG_ARRAY_STRUCT, &n);
+	if (c && n >= 28) radio_slower = get32(c + 16) >> 15 & 1 ? 2 : get32(c + 16) >> 14 & 1;		/* the driver marks all or none: 14 half, 15 a quarter */
 	if (c) for (const uint8_t *last = c + n; c + 28 <= last; c += 28) if (get16(c + 2) == TAG_CHANNEL) scan_law(i++, get32(c + 4), get32(c + 16), c[4 + 18] / 2, c[4 + 20]);
 }
 static void answer(uint32_t event, uint32_t tag, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
