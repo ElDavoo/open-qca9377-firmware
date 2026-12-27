@@ -13,7 +13,7 @@
 enum { CLOCK = 0x1054, CHANNELS = 64, NAMES = 16, ELEMENTS = 512, SHORTEST = 110, SHORTEST_ACTIVE = 30, REST = 50, ASK_AGAIN = 20000, FILTER = 0x180217 };	/* clock in microseconds; frames for us and all, beacons */
 enum { STARTED = 1, COMPLETED = 2, FOREIGN_CHANNEL = 8, START_FAILED = 64 };
 enum { REASON_COMPLETED = 0, REASON_CANCELLED = 1, REASON_FAILED = 4 };
-enum { BAD = 1u << 30, DONE = 1u << 31, LENGTH = 0x3fff, CHECKSUM = 4, BEACON = 0x80, PROBE_ANSWER = 0x50, REQUEST = 0x40, REQUESTS = 0x189cbf };	/* the last one: filter; bit 7 alone does not let them through */
+enum { BAD = 1u << 30, DONE = 1u << 31, LENGTH = 0x3fff, CHECKSUM = 4, BEACON = 0x80, PROBE_ANSWER = 0x50, REQUEST = 0x40, ACTION = 0xd0, REQUESTS = 0x189cbf };	/* the last one: filter; bit 7 alone does not let them through */
 enum { SENT_FOR = 0x180ec, HEARD_FOR = 0x180f0, BUSY_FOR = 0x180f4, CYCLES = 0x180f8, NOISE = 0x19e1c };	/* counters with 88 MHz */
 enum { LISTEN_ONLY = 1 << 7, RADAR = 1 << 10 };			/* flags of a channel */
 static struct { struct scan_order o; uint32_t at, until, latest, busy, asked, on, away; uint16_t channel[CHANNELS]; uint8_t name[NAMES][33], elements[ELEMENTS], mac[6]; } scan;
@@ -150,6 +150,7 @@ static uint32_t for_us(const struct rx *r, uint32_t len)
 	const uint8_t *f = r->data;
 	if (len < 24 + CHECKSUM || len > sizeof r->data || f[0] & 0xc) return 0;
 	scan_counts.requests += f[0] == REQUEST;
+	if (f[0] == ACTION && f[4] & 1) return 1;			/* for everybody: Wi-Fi Aware announces services like that */
 	for (uint32_t i = 0; i < 6; i++) if (f[4 + i] != scan.mac[i]) return f[0] == REQUEST;
 	return 1;
 }
