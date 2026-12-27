@@ -129,7 +129,7 @@ static void hide(struct tx *d, const uint8_t *f, const struct tx_secret *secret)
 {
 	d->packet[0] = secret->number; d->packet[1] = secret->number >> 32;
 	d->power |= 0x80000;
-	d->type = 0x4088u << 16 | (uint32_t)(f[1] & 0xb) << 24 | 0x8000;			/* data with a traffic class, encrypted */
+	d->type = 0x4088u << 16 | (uint32_t)(f[1] & 0x3b) << 24 | 0x8000;		/* data with a traffic class, encrypted; the hardware takes direction, again, asleep and more from here, not from the frame */
 	d->key = secret->tid << 16;
 }
 void transmit_begin(const void *frame, uint32_t len, const struct tx_plan *plan, uint32_t power, const struct tx_secret *secret)

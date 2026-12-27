@@ -13,7 +13,8 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 |---|---|
 | Search | works, also while connected without losing it; asks where the law allows it, also with a made up address; load and noise of each channel (`iw survey dump`) |
 | Connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
-| Protected management frames (802.11w, PMF) | work, tried as an access point that requires them. WPA3 needs nothing else from the firmware (its login, SAE, is done by Linux), but we had no device to try it with |
+| WPA3 (SAE) and protected management frames (802.11w, PMF) | work, tried with an access point that allows nothing else (hostapd 2.12, both ways of deriving the password element): 42 Mbit/s in 20 MHz against 43 with WPA2, no lost ping, also while the group key changes every 5 seconds. Forged frames that end the connection are ignored |
+| U-APSD (WMM power save), as a client and for clients of the hotspot | works, tried with Linux and an Intel card on the other side: nothing lost, waiting times like the original's or shorter |
 | 2.4 GHz: 802.11b/g/n, bundles (A-MPDU) in both directions | works. Receiving with 20 and 40 MHz, sending with 20, as the closed firmware does |
 | 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
 | TCP on 5 GHz, 80 MHz, in turns, the computer on 2.4 GHz | to the tablet 101 to 104 Mbit/s, from it 98 (closed firmware: 104 to 110, 98 to 101). More does not fit through the tablet's SDIO bus: UDP 119 (117) |

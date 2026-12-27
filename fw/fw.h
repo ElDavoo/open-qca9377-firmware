@@ -89,7 +89,9 @@ void rest(uint32_t us);			/* the processor stops, at most this long */
 void doze(uint32_t us);			/* the radio too: only the timer and the host wake us */
 /* power.c */
 enum { LONGEST_REST = 10000 };
-void power_mode(uint32_t on), power_inactive(uint32_t ms), power_connected(void), power_active(void), power_frame(uint32_t group, uint32_t flags);
+void power_mode(uint32_t on), power_inactive(uint32_t ms), power_connected(void), power_active(void), power_frame(uint32_t group, uint32_t flags), power_service(uint32_t classes);
+enum { SERVED = 0x100, SERVED_CLASS = 0x200 };			/* flag for power_frame besides those of the frame: the last one of a service period (U-APSD) */
+uint32_t power_trigger(uint32_t class), power_service_class(uint32_t class);
 uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid), power_run(void);
 void power_every(uint32_t beacons);
 uint32_t power_sleeps(void);

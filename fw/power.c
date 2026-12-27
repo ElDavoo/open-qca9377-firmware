@@ -7,12 +7,12 @@
 #include "fw.h"
 #include "station.h"
 #include "wake.h"
-enum { CLOCK = 0x1054, AWAKE = 0, TOLD, ASLEEP, LISTENING };
+enum { CLOCK = 0x1054, AWAKE = 0, TOLD, ASLEEP, LISTENING, SERVICE };
 /* microseconds */
-enum { UNIT = 1024, LATE = 8000, GROUP_TIME = 50000, REST_OF_FRAMES = 3000, LEAST = 3000, LEAD = 3000, LEAD_MOST = 12000, SLACK = 1500, LONGEST = 320000, LOST = 2000000, AGAIN = 50000, UNUSED = 100000 };
+enum { UNIT = 1024, LATE = 8000, GROUP_TIME = 50000, REST_OF_FRAMES = 3000, LEAST = 3000, LEAD = 3000, LEAD_MOST = 12000, SLACK = 1500, LONGEST = 320000, LOST = 2000000, SERVICE_TIME = 30000, AGAIN = 50000, UNUSED = 100000 };
 enum { MISSED_MOST = 4, PASS_ON = 10, TIM = 5, LOAD = 11, MORE = 0x20 };
-struct saving { uint32_t wanted, inactive, state, active, until, next, interval, lead, missed, heard, group, tell, reported, woke, sum, kept, every; } saving = { .inactive = 100000, .lead = LEAD };
-struct { uint32_t beacons, missed, for_us, group, told, refused, lost, passed; } power_counts;
+struct saving { uint32_t wanted, inactive, state, active, until, next, interval, lead, missed, heard, group, tell, reported, woke, sum, kept, every, triggers; } saving = { .inactive = 100000, .lead = LEAD };
+struct { uint32_t beacons, missed, for_us, group, told, refused, lost, passed, services, served; } power_counts;
 static uint32_t now(void) { return get(CLOCK); }
 static int32_t until(uint32_t t) { return t - now(); }
 
@@ -24,12 +24,33 @@ void power_inactive(uint32_t ms) { saving.inactive = (ms < 20 ? 20 : ms > 10000 
 void power_connected(void) { saving.state = AWAKE; saving.active = saving.heard = now(); saving.interval = saving.reported = saving.missed = saving.tell = saving.sum = 0; saving.lead = LEAD; }
 /* we send: the access point sees from the frame that we are awake */
 void power_active(void) { saving.active = now(); saving.state = AWAKE; }
+/*
+ * U-APSD (IEEE 802.11, 11.2.3.5): for the classes that the host has named a frame of ours is enough for the access point to send what it has kept for them. We go on sleeping for it, only
+ * the radio stays on until the last one has come. Result: 1: send the frame as one of a sleeping station
+ */
+void power_service(uint32_t value)
+{
+	saving.triggers = 0;
+	for (uint32_t i = 0; i < 4; i++) saving.triggers |= (value >> (2 * i + 1) & value >> 2 * i & 1) << i;		/* both: triggers and is delivered; the host counts the classes as we do */
+}
+/* frames of these classes do not keep us awake: in a call they come all the time */
+uint32_t power_service_class(uint32_t class) { return saving.wanted && saving.triggers >> class & 1; }
+uint32_t power_trigger(uint32_t class)
+{
+	if (!saving.wanted || saving.state == AWAKE || !(saving.triggers >> class & 1)) return 0;
+	 saving.state = SERVICE; saving.until = now() + SERVICE_TIME; power_counts.services++;
+	return 1;
+}
 /* a frame with data has come */
 void power_frame(uint32_t group, uint32_t flags)
 {
+	if (!group && saving.state == SERVICE) {
+		if (flags & SERVED) { saving.until = now(); power_counts.served++; } else saving.until = now() + SERVICE_TIME;
+		return;
+	}
 	if (group) { if (saving.group && !(flags & MORE)) saving.until = now(); return; }
+	if (saving.state != AWAKE) { saving.state = AWAKE; saving.tell = 1; } else if (flags & SERVED_CLASS) return;
 	saving.active = now();
-	if (saving.state != AWAKE) { saving.state = AWAKE; saving.tell = 1; }
 }
 /* a beacon of our access point, without the checksum. Result: whether the host should get it: if something has changed, and every tenth */
 uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
@@ -60,7 +81,7 @@ uint32_t power_beacon(const uint8_t *f, uint32_t len, uint32_t aid)
 		saving.group = 0;
 		if (mine) { power_counts.for_us++; saving.state = AWAKE; saving.active = t; saving.tell = 1; }
 		else if (group) { power_counts.group++; saving.group = 1; saving.state = LISTENING; saving.until = t + GROUP_TIME; }
-		else saving.state = ASLEEP;
+		else if (saving.state != SERVICE) saving.state = ASLEEP;
 	}
 	mine = sum != saving.sum || saving.reported || ++saving.kept >= PASS_ON;
 	if (mine) { saving.kept = 0; saving.sum = sum; saving.reported = 0; power_counts.passed++; }
@@ -83,6 +104,7 @@ uint32_t power_run(void)
 	switch (saving.state) {
 	case AWAKE:
 		if (!saving.wanted || !saving.interval || now() - saving.active < saving.inactive || now() - saving.heard > 2 * saving.interval) break;
+		if (!station_quiet()) return 0;				/* a frame sent again after it would say the opposite */
 		if (station_tell(1)) { power_counts.told++; saving.state = TOLD; saving.until = now() + REST_OF_FRAMES; saving.group = 0; }
 		else { power_counts.refused++; saving.active = now() - saving.inactive + AGAIN; }
 		return 0;
@@ -95,6 +117,10 @@ uint32_t power_run(void)
 		if (until(saving.next - saving.lead) > LEAST) { doze(until(saving.next - saving.lead)); return 0; }
 		saving.state = LISTENING; saving.woke = now(); saving.until = saving.next + LATE; saving.group = 0;
 		return LATE;
+	case SERVICE:
+		if (until(saving.until) > 0) return until(saving.until);
+		saving.state = ASLEEP;
+		return 0;
 	case LISTENING:
 		if (until(saving.until) > 0) return until(saving.until);
 		saving.state = ASLEEP;

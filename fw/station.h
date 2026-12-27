@@ -16,6 +16,7 @@ void vdev_down(uint32_t id);
 void peer_create(uint32_t vdev, const uint8_t *mac);
 void peer_delete(uint32_t vdev, const uint8_t *mac);
 void peer_assoc(uint32_t vdev, const uint8_t *mac, uint32_t number, uint32_t flags, uint32_t most);
+void peer_service(uint32_t vdev, const uint8_t *mac, uint32_t what, uint32_t value);	/* U-APSD; 0: two bits for each class, delivered and triggers; 1: at most so many times two frames, 0: all */
 void peer_width(const uint8_t *mac, uint32_t width);
 uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t group, uint32_t cipher, const uint8_t *key, uint32_t len, uint64_t received);
 struct access;

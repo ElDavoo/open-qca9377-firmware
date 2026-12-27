@@ -254,7 +254,7 @@ A queue gets the address of a descriptor of 64 words (`struct tx` in `fw/transmi
 | 5, 6 | packet number of the first frame for the encryption, 48 bits |
 | 9, 10 | the same as 3 and 4 |
 | 13 | power in half dB << 26 \| 1 << 19 encrypted \| 1 << 16 nobody answers \| 1 << 15 bundle \| 1 << 5 an answer is expected |
-| 14 | frame control << 16 \| `0x8000` |
+| 14 | frame control << 16 \| `0x8000`. **For encrypted frames the hardware takes the flags from here, not from the frame**: direction, again, asleep (`0x10`) and more to come (`0x20`) |
 | 15, 16 | traffic class << 16, or `0xffff0000`: none; `0xffffffff` |
 | 18, 19 | `0x10000000`; 19 is `0x13000000` for HT bundles, `0x03000000` for VHT ones |
 | 20 | attempts: first series << 16, second << 20; channel widths of the first << 24, of the second << 28 (bits: 20, 40, 80, 160 MHz) |
@@ -445,7 +445,19 @@ Event `0x6001` tells the host that a client does not answer any more.
 **Clients that sleep** say so with a bit in each frame. What is for them is copied to a store of its own (24 frames), so that nobody else has to wait, and leaves when they wake up or ask for one frame (PS-Poll); nothing waits longer than 8 s. If any of
 them sleeps, frames for everybody wait for the beacon with count 0. Phones do not wake up for each of these: a Galaxy Note 4 hears between none and half of the single broadcasts, with the closed firmware just as with ours.
 
-**Not done**: U-APSD, more than 17 clients, clients that only know 802.11b, channels where radar has to be avoided (refused: we do not recognize it yet).
+**U-APSD** (IEEE 802.11, 11.2.3.5). The host names the classes with `0xe001` (`AP_PS_PEER_PARAM`: vdev, address, 0, two bits for each class: delivered, triggers; or 1 and the length of a
+service period) for each client, and with parameter 4 of `STA_POWERSAVE_PARAM` for ourselves. As an access point: a frame of such a class from a sleeping client brings it what waits here, an
+empty frame with the end mark closes the period. As a client: frames of these classes go out with the bit that says that we sleep, and the radio stays on until the end mark, 30 ms at
+most. Linux only asks for it as a client on request; `kmod/uapsd.c` does so for tests.
+
+| Client, all classes, access point: Intel (Linux) | Original | Ours |
+|---|---|---|
+| to the idle tablet, 20 pings | 20, 101 ms on average | 20, 49 to 55 ms |
+| the same with a voice frame from the tablet every 0.1 s | 20, 29 ms | 20, 31 to 35 ms |
+
+Access point, client Intel (Linux): 64 of 64 pings, 46,000 triggers in a night. Not tried: other clients, and what it saves in a real call.
+
+**Not done**: more than 17 clients, clients that only know 802.11b, channels where radar has to be avoided (refused: we do not recognize it yet).
 
 ## Sharing with Bluetooth
 
