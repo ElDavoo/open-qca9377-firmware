@@ -112,6 +112,16 @@ What limits TCP to the tablet at 97 Mbit/s, while the closed firmware reaches 10
 
 Tried without success: collecting messages for longer (14 and 16 instead of 12), acknowledgements for longer (4 ms instead of 2), a short message in front that claims the length of the longest one, so that data can follow it in the same bundle, and a second bundle that waits behind the first (95 to 98 Mbit/s, as before). What the closed firmware probably does in addition: it announces the next bundle in the trailer of the one before (records 2 and 3, "lookahead"), so that the driver takes several in one go and Linux joins more packets before it answers. That needs room for three bundles, 86 KB, which we do not have.
 
+What does help a little (28 December): **two packets in one message.** A message has whole blocks of 256 bytes, so a packet of 1500 bytes with its headers (8 HTC, 76 HTT, 26 of 802.11, 8 LLC) takes 1792 on the bus; two of them, packed as an
+A-MSDU, take 3328, and mac80211 takes that apart on its own. The host then reads 71.7 instead of 76.1 ms for each megabyte. How it has to look, found out the hard way:
+
+- Nothing is copied: the message consists of two descriptors, only the second with the bit "end" (30). Each has to begin at a whole word; the first two bytes of the second packet therefore go behind the first one.
+- The bit for A-MSDU is in the QoS field (0x80). Linux only accepts one if it was encrypted, so the message needs the packet number (flag bit 12 in the first word of the description, then 48 bits), of the later packet.
+- mac80211 sorts by sequence numbers and would wait for that of the second packet. Frames with the policy "no acknowledgement" (QoS field, 0x20) pass it unsorted. So the firmware sorts out itself whether something is missing: as long as nothing is,
+  packets go directly. At the first gap it hands over a block ack request with the number that is missing, which moves the window of mac80211 there, and from then on every frame goes the normal way until the gap is closed.
+- Only as a station: as an access point nobody has tried it.
+- Messages longer than 4096 bytes are refused by ath10k. All messages of a bundle have the length of the first one, up to 32 KB in total: at most 9 pairs.
+
 ### Bundles
 
 For every single message the host needs an interrupt and reads some registers: 2-3 ms. So several should go together. In the header of the first message (HTC, 8 bytes) the upper half of the

@@ -19,6 +19,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
 | TCP on 5 GHz, 80 MHz, in turns, the computer on 2.4 GHz | to the tablet 101 to 104 Mbit/s, from it 98 (closed firmware: 104 to 110, 98 to 101). More does not fit through the tablet's SDIO bus: UDP 119 (117) |
 | the same on 26 December, from the tablet, three turns each | 98.7, 102.3 and 103.9 Mbit/s (closed firmware: 99.3, 100.1 and 105.2) |
+| **the same with two packets in one message to the host** (28 December), four rounds in turns, the router changed its channel in the last one | to the tablet 109, 101, 98.7 and 75 Mbit/s (closed firmware: 112, 96.6, 98.7 and 45; without it 101, 97, 99.7 and 73), from it 69, 99, 94 and 90 (90, 99, 95 and 98) |
 | the same on 28 December, with the whole chip asleep whenever nothing goes on, two turns | to the tablet 101, from it 89.5 and 93 Mbit/s; the version before without this sleep 97 and 103, 86 and 92 (closed firmware: 46 to 114, 95 to 101) |
 | As an access point on 5 GHz, 80 MHz, a phone next to it, six turns each (27 December) | UDP to the phone 77 to 121 Mbit/s, on average 103 (closed firmware: 75 to 115, 99), nothing lost. **TCP is slower**: to the phone 93 to 99 Mbit/s (99 to 101), from it 96 to 99 (104 to 112). See [`HARDWARE.md`](HARDWARE.md#receiving-at-full-speed) for what was tried |
 | the computer on the same channel, so that everything is on the air twice | to the tablet 74 to 77 Mbit/s (closed firmware: 43 to 48), from it 86 to 99 (99 to 103) |
@@ -156,7 +157,7 @@ They need a rooted Android device with `adb`; `wifi.sh` explains the ways to the
 | `scripts/heard`, `t/overhear.sh` | monitor mode: what is in a capture |
 | `scripts/tweak.py` | sends with a certain rate and changed descriptors, see "Not understood yet" in `HARDWARE.md` |
 | `scripts/image.py`, `dis.py`, `tables.py` | firmware containers, an Xtensa disassembler, the vendor's register tables |
-| `test/run.sh` | tests on the PC: encryption against OpenSSL, checksums |
+| `test/run.sh` | tests on the PC: encryption against OpenSSL, checksums, two packets in one message, the order of frames with losses |
 | `test/fuzz.sh` | random frames and messages against the firmware's code on the PC, see [Security](#security) |
 
 ## The laws of radio

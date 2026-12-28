@@ -36,7 +36,12 @@ enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 enum { BEST_EFFORT, BACKGROUND, VIDEO, VOICE, CLASSES };
 static const uint8_t class_of[8] = { BEST_EFFORT, BACKGROUND, BACKGROUND, BEST_EFFORT, VIDEO, VIDEO, VOICE, VOICE }, tid_of[CLASSES] = { 0, 1, 5, 6 }, rank[CLASSES] = { VOICE, VIDEO, BEST_EFFORT, BACKGROUND };
 struct flow { uint8_t bundles, token; uint16_t next, window, gap, numbered; uint32_t skip, gap_at, asked, sent; uint64_t base; };
-static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, back, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint8_t level[FINE], with[FINE][LEVELS]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+/*
+ * Of the ordinary traffic class: which number comes next, which later ones are there already (bit n: n further), whether nothing is missing and Linux need not sort (htt_deliver_direct), and when Linux heard last
+ * where we are. n, since: 64 in how much time; ready: fast enough. highest: packet number
+ */
+struct order { uint16_t next; uint8_t known, direct, n, ready; uint16_t told; uint32_t since, told_at; uint64_t ahead, highest; };
+static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, back, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint8_t level[FINE], with[FINE][LEVELS]; struct order order; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
@@ -306,7 +311,7 @@ uint32_t peer_key(uint32_t vdev, const uint8_t *mac, uint32_t index, uint32_t gr
 	copy(k->record.to, mac, 6); if (vdev < VDEVS) copy(k->record.from, vdevs[vdev].mac, 6); copy(k->record.key, key, 16);
 	keys_set(mac, group ? index : 0, group, &k->record);
 	if (group) p->group_key = index;
-	if (!group) { htt_secret(p - peers + 1, 1); renumber(p); }
+	if (!group) { htt_secret(p - peers + 1, 1); renumber(p); p->order.known = 0; }	/* the packet numbers begin again */
 	return 0;
 }
 
@@ -972,6 +977,38 @@ static uint32_t decrypt(const struct rx *r, const struct key *k, uint8_t *f, uin
 	station_times.decrypted++;
 	return ccmp_decrypt(&k->aes, f, head, len);
 }
+/*
+ * Is this the next frame, and nothing missing? 1: Linux gets it directly. Only while a lot comes (64 frames in less than 50 ms). 2: we had it already, away with it.
+ */
+enum { WINDOW = 64, SOON = 50000, TELL_AFTER = 1000, TELL_TIME = 500000 };
+struct { uint32_t direct, sorted, gaps, told, old; } order_counts;
+static void position(struct peer *p, const uint8_t *f, uint32_t next) { htt_position(p - peers + 1, f, next); p->order.told = 0; p->order.told_at = get(CLOCK); order_counts.told++; }
+static uint32_t in_order(struct peer *p, const uint8_t *f, uint32_t number, uint64_t pn)
+{
+	struct order *o = &p->order;
+	uint32_t next = o->next, far = ((number >> 4) - next) & 0xfff, now = get(CLOCK), direct = o->direct;
+	if (direct && o->known && pn <= o->highest) { order_counts.old++; return 2; }
+	if (!o->known || far >= 2048 || number & 0xf || f[1] & 4) {			/* the first one, something new, or parts of a frame: from the beginning */
+		if (direct) position(p, f, next);
+		o->known = 1; o->direct = o->n = o->ready = 0; o->ahead = 0; o->highest = pn; o->since = now; o->next = ((number >> 4) + 1) & 0xfff;
+		return 0;
+	}
+	if (far >= WINDOW) { uint32_t by = far - WINDOW + 1; o->ahead = by < WINDOW ? o->ahead >> by : 0; o->next = (o->next + by) & 0xfff; far = WINDOW - 1; }
+	o->ahead |= (uint64_t)1 << far;
+	while (o->ahead & 1) { o->ahead >>= 1; o->next = (o->next + 1) & 0xfff; }
+	if (pn > o->highest) o->highest = pn;
+	if (direct && far) { position(p, f, next); o->direct = 0; order_counts.gaps++; return 0; }
+	if (++o->n >= WINDOW) { o->ready = now - o->since < SOON; o->n = 0; o->since = now; }
+	if (direct) {
+		if (++o->told >= TELL_AFTER || now - o->told_at > TELL_TIME) position(p, f, next);
+		if (!o->ready) { position(p, f, o->next); o->direct = 0; }			/* this one still goes directly, behind that */
+		order_counts.direct++;
+		return 1;
+	}
+	if (o->ready && !o->ahead) { o->direct = 1; o->told = TELL_AFTER; }		/* before the next one Linux hears where we are: it may still keep some, if it waits longer for missing ones than we do */
+	order_counts.sorted++;
+	return 0;
+}
 static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t strength)
 {
 	uint64_t pn = 0;
@@ -1019,7 +1056,10 @@ static void data_frame(const struct rx *r, uint8_t *f, uint32_t len, uint32_t st
 	if (wake_asleep() && !wake_data(p->vdev, f, head, len)) return;
 	station_counts.to_host++;
 	uint32_t from = get(CLOCK);
-	htt_deliver(p - peers + 1, f, len, strength, tid, pn);
+	/* as an access point it should work as well (TO_AP), but nobody has tried */
+	uint32_t direct = pn && !tid && head == 26 && (f[1] & 3) == FROM_AP && vdevs[p->vdev].type == TYPE_STATION ? in_order(p, f, number, pn) : 0;
+	if (direct == 1) htt_deliver_direct(p - peers + 1, f, len, strength, pn);
+	else if (!direct) htt_deliver(p - peers + 1, f, len, strength, tid, pn);
 	station_times.deliver += get(CLOCK) - from; station_times.delivered++;
 }
 static void take(void)

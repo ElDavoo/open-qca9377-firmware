@@ -39,6 +39,59 @@ void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t str
 	htc_send(EP_HTT, HEAD + DESCRIPTION + len);
 }
 /*
+ * Every packet of 1500 bytes costs 1792 on the way to the host, because messages have whole blocks of 256, and the bus is what limits the speed. Two of them in one A-MSDU cost 3328, and Linux takes that apart on
+ * its own. So long packets become one with a single part here; mbox_run() puts two of them together. The policy "no acknowledgement" keeps Linux from sorting: it would miss the number of the second one.
+ * With the packet number, as always: Linux checks that nobody sends an old one again, and without it, it would throw the parts away, because only frames that say "encrypted" may have some.
+ */
+void htt_deliver_direct(uint32_t peer, const uint8_t *f, uint32_t len, uint32_t strength, uint64_t number)
+{
+	enum { HEAD = 76, HEADER = 26, PART = 14, LONG = 1000, NO_ANSWER = 1 << 5, SEVERAL = 1 << 7, FROM_AP = 2 };
+	uint8_t *m;
+	uint32_t data = len - HEADER, several = data > LONG && !(f[24] & SEVERAL) && len <= HTC_ROOM - 100 - PART;		/* it may be one already */
+	if (len > HTC_ROOM - 100) return;
+	m = htc_room();
+	rom_memset(m, 0, HEAD);
+	put32(m, T2H_FRAME | peer << 16);
+	put32(m + 4, 1 << 24);
+	m[8] = strength; m[11] = plcp[0]; put32(m + 36, plcp[1]); put32(m + 40, plcp[2]);
+	put16(m + 44, 4);
+	put32(m + 48, 20 << 16 | 3u << 24);
+	put32(m + 52, 1 | 1 << 8);
+	put32(m + 56, 1 << 12); put32(m + NUMBER_AT - 8, number); put32(m + NUMBER_AT - 4, number >> 32);
+	m += HEAD;
+	for (uint32_t i = 0; i < HEADER; i++) m[i] = f[i];
+	m[24] = (m[24] & ~(3 << 5)) | NO_ANSWER | (several ? SEVERAL : 0);
+	m += HEADER;
+	if (several) {
+		const uint8_t *to = f + (f[1] & FROM_AP ? 4 : 16), *from = f + (f[1] & FROM_AP ? 16 : 10);
+		for (uint32_t i = 0; i < 6; i++) { m[i] = to[i]; m[6 + i] = from[i]; }
+		m[12] = data >> 8; m[13] = data;
+		m += PART;
+		mbox_joinable(peer, PART + data);
+	}
+	if (several) copy_words(m, f + HEADER, data);
+	else { m[0] = f[HEADER]; m[1] = f[HEADER + 1]; if (data > 2) copy_words(m + 2, f + HEADER + 2, data - 2); }		/* it begins in the middle of a word */
+	htc_send(EP_HTT, HEAD + HEADER + (several ? PART : 0) + data);
+}
+/* "I have everything up to this number": what a station sends when it gives up a frame. For Linux, which has not seen the numbers of the direct ones */
+void htt_position(uint32_t peer, const uint8_t *f, uint32_t next)
+{
+	enum { HEAD = 76 };
+	uint8_t *m = htc_room();
+	rom_memset(m, 0, HEAD + 20);
+	put32(m, T2H_FRAME | 16 << 8 | peer << 16);
+	put32(m + 4, 1 << 24);
+	m[8] = 1; put16(m + 44, 4);
+	put32(m + 48, 20 << 16 | 3u << 24);
+	put32(m + 52, 1 | 1 << 8);
+	m += HEAD;
+	m[0] = 0x84;
+	for (uint32_t i = 0; i < 12; i++) m[4 + i] = f[4 + i];
+	m[16] = 4;					/* compressed, traffic class 0 */
+	put16(m + 18, next << 4);
+	htc_send(EP_HTT, HEAD + 20);
+}
+/*
  * The host may only send as many messages as it has credits. Each one stands for a place in the queue of station.c, so its messages never block the way to us (the driver would report an
  * overflow after a tenth of a second and the frame be lost). A place is free again when its frame is done. Only for the frames of logging in and out the host wants to know what became of
  * them: result 0: acknowledged, 1: thrown away, 2: no answer.

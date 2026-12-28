@@ -18,6 +18,8 @@ extern uint32_t mbox_frames;					/* the mailbox for frames, 0 or 1; the other on
 void mbox_done(uint32_t box, uint32_t number);
 uint8_t *mbox_room(void);
 void mbox_send(uint32_t len);
+enum { JOIN_AT = 110, NUMBER_AT = 68 };					/* HTC 8, HTT 76, header of the frame 26: there the first packet of a frame with several begins */
+void mbox_joinable(uint32_t who, uint32_t packet);	/* what is sent next: may be put together with another one of the same; bytes of its packet */
 void mbox_hold(uint32_t on);				/* what is sent from now on waits until it is off again */
 
 /* htc.c: services of the host's driver, each with its own endpoint */
@@ -35,6 +37,8 @@ void htt_peer(uint32_t number, uint32_t vdev, const uint8_t *mac, uint32_t on);
 /* the start of the last received packet, as the hardware writes it: kind, rate; then the two SIG words of HT or VHT. For the host */
 void htt_rate(const uint32_t *start);
 void htt_deliver(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint32_t tid, uint64_t number);
+void htt_deliver_direct(uint32_t peer, const uint8_t *frame, uint32_t len, uint32_t strength, uint64_t number);	/* nothing is missing before it: Linux need not sort it */
+void htt_position(uint32_t peer, const uint8_t *frame, uint32_t next);
 void htt_secret(uint32_t peer, uint32_t on);
 void htt_sent(uint32_t id, uint32_t result);
 enum { HTT_REPORT = 1 << 16, HTT_SENT = 7 };			/* HTT_SENT: kind of the message "these frames were sent" */

@@ -34,6 +34,7 @@ uint32_t mbox_frames, mbox_bundles;
 static uint8_t *room;
 uint8_t *mbox_room(void) { free(room); return room = malloc(HTC_ROOM); }
 void mbox_send(uint32_t len) { if (len > HTC_ROOM) abort(); }
+void mbox_joinable(uint32_t who, uint32_t packet) { if (!who || JOIN_AT + packet > HTC_ROOM) abort(); }
 uint32_t mbox_free(void) { return 20; }
 uint32_t mbox_idle(void) { return 1; }
 void mbox_hold(uint32_t on) { (void)on; }
@@ -143,6 +144,7 @@ static void air(const uint8_t *d, uint32_t n)
 	ASAN_POISON_MEMORY_REGION(rx.data + ((len + 7) & ~7u), sizeof rx.data - ((len + 7) & ~7u));
 	waiting = 1;
 	for (uint32_t i = 0; i < 4 && waiting; i++) station_run();
+	if (len >= 26 + 8) { htt_deliver_direct(1, rx.data, len - 4, 40, 5); htt_position(1, rx.data, d[6]); }		/* seldom reached otherwise: only after 64 frames in a row */
 	waiting = 0;
 	ASAN_UNPOISON_MEMORY_REGION(rx.data, sizeof rx.data);
 }
