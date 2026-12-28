@@ -105,7 +105,7 @@ static uint32_t noise_floor(int32_t dbm)
 #define ROM_TABLE(at, n) (((uint32_t (**)())REG(at))[n])	/* tables of the ROM's parts: function n */
 /* let the baseband measure the offsets of the converters once while it starts: start value from the table (two times 7 and 8 bits), short start delay */
 enum { DELAY_NORMAL = 0x6e0, DELAY_SHORT = 0x6e, OFFSETS = 0x19e04, OFFSET_NOMINAL = 0x19e44, OFFSET_HOLD = 0x19e08, HOLD = 1 << 22, OFFSET_TRACK = 0x19e74, TRACK = 1 << 17 };
-void converter_offsets(void)
+static void converter_offsets(void)
 {
 	uint32_t nominal = get(OFFSET_NOMINAL);
 	change(OFFSET_HOLD, 0, HOLD);
@@ -323,6 +323,25 @@ static void load_floor(int32_t dbm)
 	change(FLOOR, 0x1ff, 2 * dbm & 0x1ff);
 	change(CONTROL, ENABLE_NF | NO_UPDATE_NF, 0);
 	change(CONTROL, 0, LOAD);
+}
+/*
+ * MAC and radio were without power. The baseband kept its registers, but it was started again, and what it had measured itself is gone. The filters are what matters: without them five times as many
+ * false detections, 92 instead of 96 % of the frames arrive, and TCP is a sixth slower. The registers do not show that something is missing.
+ */
+enum { LEAK_STEPS = 0x1a2dc, LEAK_HOLD = 0x1a400 };
+static uint32_t leak_kept[4];
+void radio_sleeps(void) { for (uint32_t i = 0; i < 4; i++) leak_kept[i] = get(LEAK_STEPS + 4 * i); }
+void radio_awake(void)
+{
+	uint32_t hold = get(LEAK_HOLD);
+	put(LEAK_HOLD, hold & ~(1u << 27));		/* the tables against the carrier leak hold anything now. We do not use them yet */
+	for (uint32_t i = 0; i < 4; i++) put(LEAK_STEPS + 4 * i, leak_kept[i]);
+	for (uint32_t i = 0; i < 16; i++) put(LEAK_TABLE + 4 * i, 0);
+	put(LEAK_HOLD, hold);
+	converter_offsets();
+	change(FILTER_RESULT, 0, 1 << 16);		/* calibrate with the value that was found before; nobody has to wait for it */
+	change(LEVEL_CONTROL, CAL_OFFSET | CAL_PEAK, CAL_FILTER);
+	change(LEVEL_CONTROL, 0, CAL_RUN);
 }
 /*
  * The receiver counts from the noise floor. The original loads -109 dBm on 5 GHz and -110 on 2.4, and the host takes the result as dB over -95 dBm; so what we get with ours is too little. While

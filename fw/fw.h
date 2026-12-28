@@ -90,7 +90,7 @@ void rest_watch(void);			/* the main loop is alive */
 void rest(uint32_t us);			/* the processor stops, at most this long */
 void doze(uint32_t us);			/* the radio too: only the timer and the host wake us */
 /* keep.c: MAC and radio without power */
-void keep_first(void);
+uint32_t keep_ready(void);
 uint32_t keep_save(void);
 void keep_restore(void);
 void keep_on(void);

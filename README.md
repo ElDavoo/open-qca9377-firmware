@@ -19,6 +19,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | 5 GHz: 802.11a/n/ac | works, up to 80 MHz and 802.11ac in both directions (433 Mbit/s on the air) |
 | TCP on 5 GHz, 80 MHz, in turns, the computer on 2.4 GHz | to the tablet 101 to 104 Mbit/s, from it 98 (closed firmware: 104 to 110, 98 to 101). More does not fit through the tablet's SDIO bus: UDP 119 (117) |
 | the same on 26 December, from the tablet, three turns each | 98.7, 102.3 and 103.9 Mbit/s (closed firmware: 99.3, 100.1 and 105.2) |
+| the same on 28 December, with the whole chip asleep whenever nothing goes on, two turns | to the tablet 101, from it 89.5 and 93 Mbit/s; the version before without this sleep 97 and 103, 86 and 92 (closed firmware: 46 to 114, 95 to 101) |
 | As an access point on 5 GHz, 80 MHz, a phone next to it, six turns each (27 December) | UDP to the phone 77 to 121 Mbit/s, on average 103 (closed firmware: 75 to 115, 99), nothing lost. **TCP is slower**: to the phone 93 to 99 Mbit/s (99 to 101), from it 96 to 99 (104 to 112). See [`HARDWARE.md`](HARDWARE.md#receiving-at-full-speed) for what was tried |
 | the computer on the same channel, so that everything is on the air twice | to the tablet 74 to 77 Mbit/s (closed firmware: 43 to 48), from it 86 to 99 (99 to 103) |
 | far from the router (weak signal) | from the tablet 81 to 84 Mbit/s (74), to it 46 to 53 (30) |
@@ -43,7 +44,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
 | Power saving | the processor rests when there is nothing to do; with a connection the whole chip sleeps between the beacons, about 10 times per second; the radio 84 to 97 % of the time when idle; without a network 99.9 % |
-| Battery, tablet with the screen on but dark, in turns | **idle the same as the closed firmware** (152 against 156 mA for the whole tablet): between two beacons the whole chip sleeps, with MAC and radio switched off, see [`HARDWARE.md`](HARDWARE.md#resting-and-sleeping). At 20 Mbit/s 8 mA more in both directions (281 against 273, 285 against 277), measured before that |
+| Battery, tablet with the screen on but dark, in turns | **idle the same as the closed firmware** (144 to 148 mA for the whole tablet against 148 to 156): between two beacons the whole chip sleeps, with MAC and radio switched off, see [`HARDWARE.md`](HARDWARE.md#resting-and-sleeping). At 20 Mbit/s 8 mA more in both directions (281 against 273, 285 against 277), measured before that |
 | Frames in one go | after a pause everything goes at once; while they keep coming, frames for the host wait up to 2.5 ms and frames to be sent up to 2 ms for others (voice does not). At 20 Mbit/s that means 2600 instead of 8800 interrupts per second for the tablet, and 500 instead of 1500 transmissions |
 | Tablet asleep (WoWLAN) | stays connected. The firmware answers questions for its addresses (ARP, IPv6) and new group keys by itself, and wakes it for frames that are only for it, or when the connection ends |
 | Scheduled searches (Android: PNO) | the firmware looks for known networks by itself, also while the tablet sleeps, and wakes it when one is there |

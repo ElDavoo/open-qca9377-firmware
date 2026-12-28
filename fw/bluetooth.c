@@ -120,7 +120,8 @@ uint32_t bluetooth_share(uint32_t band)
 	if (hello(band)) result |= BT_AWAKE;
 	if (!band && wait_for(HEARD, HEARD_AMPLIFIER, 1000)) result |= BT_AMPLIFIER;
 	change(TX_CONTROL, 0, NO_AMPLIFIER_UPDATE);
-	put(0xf2a4, 0x10a05); put(0xf270, 0xc0003);
+	/* 0xf270 says which events of 0xf26c interrupt. We ask instead; one that nobody clears would keep the whole chip awake for ever (bit 14 of 0x844) */
+	put(0xf2a4, 0x10a05); put(0xf270, 0); put(0xf26c, get(0xf26c));
 	return result | get(HEARD) << 8;
 }
 /*

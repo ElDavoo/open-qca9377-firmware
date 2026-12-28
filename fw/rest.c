@@ -74,7 +74,6 @@ void rest_start(void)
 	for (uint32_t n = 2; n <= 8; n++) if (ALL >> n & 1) { rom_irq_attach(n, came, 0); rom_irq_also(n, ALL); }
 	put(MBOX_INT_ENABLE, 0xff000000);
 	rom_irq_attach(30, rest_crash, 30);
-	keep_first();
 	rom_irq_attach(29, chip_wants, 0); rom_irq_attach(26, chip_up, 0);
 	put(WATCH_MODE, 0); put(WATCH_TIME, WATCH_SECONDS * SECOND); put(WATCH_AGAIN, 1); tick(); put(WATCH_MODE, WATCH_INTERRUPT);
 	__asm__ volatile("wsr %0, intclear; rsync" :: "a"(WATCHDOG));	/* there is an old one from starting */
@@ -124,7 +123,7 @@ void doze(uint32_t us)
 	if (!mbox_quiet() || !mbox_idle()) { keep_on(); return; }
 	rom_power_state(3);
 	from = start(us);		/* before, it would keep its old value */
-	stop(FROM_MBOX | FROM_TIMER | (chip_stays ? 0 : WANTS | IS_UP));
+	stop(FROM_MBOX | FROM_TIMER | (chip_stays || !keep_ready() ? 0 : WANTS | IS_UP));
 	rest_counts.dozes++; rest_counts.ticks += get(TIMER_NOW) - from; from = get(TIMER_NOW);
 	rom_power_state(1);
 	keep_on();

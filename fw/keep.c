@@ -9,7 +9,7 @@
 #include "tables.h"
 enum { MODE = 0x90c, KEEPS = 1 << 7, LOSES = 3 << 12 | 1, SUPPLY = 0x914, SUPPLY_BITS = 7, BASEBAND = 0x1a20c, RUN = 1, KICK = 2, HOLD = 0x1a354, HOLD_NOW = 1 << 18, HOLD_ASLEEP = 1 << 26 };
 enum { RADIO_START = 0x7400, RADIO_ON = 1 << 5, LOCK = 0x5110, LOCKING = 1, LOCK_WAY = 0x510c, RINGS = 0x10300, RINGS_OFF = 3 << 8, RINGS_SIZE = 0x10384 };
-enum { DIAG = 0x18048, DIAG_QUIET = 1 << 5 | 1 << 25 };
+enum { SEEN = 0x18400, SEEN_END = 0x18600, DIAG = 0x18048, DIAG_QUIET = 1 << 5 | 1 << 25 };
 enum { MAC, FILTERS, STARTS, RADIO };			/* the lists: ordinary ones, those that let frames in, those that start with bit 31 (0x102e0...), the analogue part */
 static uint32_t kept[KEPT_MOST], diag, saved;
 uint32_t keep_none;					/* 1: for measuring, they keep their power */
@@ -34,10 +34,13 @@ static void restore(uint32_t lists)
 		}
 	}
 }
+/* May the chip sleep? Before the radio was set up for the first time its registers cannot be saved, and without a list of them neither */
+uint32_t keep_ready(void) { return radio_used && (keep_none || kept_registers[0].count); }
 /* before the radio sleeps. Result 0: not now, a frame is coming in */
 uint32_t keep_save(void)
 {
-	if (keep_none || !radio_used || !kept_registers[0].count) { mode(KEEPS); return 1; }
+	if (!keep_ready()) return 1;			/* nothing saved, so nothing may lose its power: as the ROM has it */
+	if (keep_none) { mode(KEEPS); return 1; }
 	diag = get(DIAG);
 	put(DIAG, diag | DIAG_QUIET);
 	wait(10);
@@ -45,6 +48,7 @@ uint32_t keep_save(void)
 	change(HOLD, 0, HOLD_NOW);
 	change(BASEBAND, RUN, 0);
 	save();
+	radio_sleeps();
 	change(HOLD, 0, HOLD_ASLEEP);
 	change(BASEBAND, 0, RUN);
 	change(HOLD, HOLD_NOW, 0);
@@ -59,6 +63,8 @@ void keep_restore(void)
 	change(SUPPLY, SUPPLY_BITS, 0);
 	wait(5);
 	restore(1 << MAC | 1 << STARTS);
+	/* the MAC fills this memory itself and the closed firmware does not save it. After power on there is anything in it */
+	for (uint32_t a = SEEN; a < SEEN_END; a += 4) put(a, 0);
 	restore(1 << RADIO);
 	change(RADIO_START, 0, RADIO_ON);
 	change(HOLD, HOLD_ASLEEP, 0);
@@ -77,8 +83,6 @@ void keep_on(void)
 	if (!saved) return;
 	saved = 0;
 	if (get(HOLD) & HOLD_ASLEEP) { change(HOLD, HOLD_ASLEEP, 0); change(BASEBAND, 0, KICK); change(BASEBAND, KICK, 0); }
-	converter_offsets();			/* the baseband was started again: without it we are nearly deaf */
+	radio_awake();
 	put(DIAG, diag);
 }
-/* once, before the first sleep */
-void keep_first(void) { mode(KEEPS); }
