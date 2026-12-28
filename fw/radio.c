@@ -105,7 +105,7 @@ static uint32_t noise_floor(int32_t dbm)
 #define ROM_TABLE(at, n) (((uint32_t (**)())REG(at))[n])	/* tables of the ROM's parts: function n */
 /* let the baseband measure the offsets of the converters once while it starts: start value from the table (two times 7 and 8 bits), short start delay */
 enum { DELAY_NORMAL = 0x6e0, DELAY_SHORT = 0x6e, OFFSETS = 0x19e04, OFFSET_NOMINAL = 0x19e44, OFFSET_HOLD = 0x19e08, HOLD = 1 << 22, OFFSET_TRACK = 0x19e74, TRACK = 1 << 17 };
-static void converter_offsets(void)
+void converter_offsets(void)
 {
 	uint32_t nominal = get(OFFSET_NOMINAL);
 	change(OFFSET_HOLD, 0, HOLD);
@@ -290,6 +290,7 @@ int radio_init(void)
 	REG(QUEUES_RESET) = (uint32_t)queues;
 	return 1;
 }
+uint32_t radio_used;			/* it has been set up: before that nobody may read its registers */
 uint32_t radio_width = 20;
 uint32_t radio_mode_mhz(uint32_t mode) { return mode == 10 ? 80 : mode == 6 || mode == 7 || mode == 9 ? 40 : 20; }
 static uint32_t channel_wide(uint32_t freq, uint32_t middle, uint32_t mode)
@@ -297,6 +298,7 @@ static uint32_t channel_wide(uint32_t freq, uint32_t middle, uint32_t mode)
 	high_band = freq > 3000;
 	struct channel c = { .freq = freq, .middle = middle, .mode = mode, .power = allowed_dbm, .gain = allowed_gain, .limit = 2 * allowed_dbm };
 	radio_width = radio_mode_mhz(mode);
+	radio_used = 1;
 	return rom_radio_reset(&c, 0, 1, 1);
 }
 uint32_t radio_channel(uint32_t freq) { return channel_wide(freq, freq, freq < 3000 ? MODE_11G : MODE_11A); }

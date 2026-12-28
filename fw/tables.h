@@ -12,6 +12,10 @@ struct table { uint8_t place, kind, type; uint16_t rows; const uint32_t *row; };
 extern const struct table tables[];			/* rows = 0 ends it */
 enum { CHANNEL_REGISTERS = 9, CHANNEL_COLUMNS = 26 };	/* 5 GHz: a register, then its value for every 50 MHz from 4800 on */
 extern const uint32_t channel_values[CHANNEL_REGISTERS][CHANNEL_COLUMNS], channel_gain[2][CHANNEL_COLUMNS];	/* gain: for transmitter type 0, 1 */
+/* registers that MAC and radio lose without power: consecutive ones, list as in fw/keep.c. count = 0 ends it */
+struct kept { uint32_t from; uint16_t count, list; };
+enum { KEPT_MOST = 800 };
+extern const struct kept kept_registers[];
 struct channel;
 void tables_load(const struct channel *c, uint32_t how);	/* in place of the ROM's 0x93c86c */
 extern uint32_t tables_rom;				/* a bit for each place where the ROM's old table is used instead */

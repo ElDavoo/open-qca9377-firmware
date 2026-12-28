@@ -42,8 +42,8 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Ping, average of 100 | 1.9 ms on 2.4 GHz, 2.0 on 5 GHz (closed firmware: 3.4 and 4.0) |
 | Lost pings next to a busy access point | none in the last 300 (closed firmware: none) |
 | Rates | chosen by what is acknowledged |
-| Power saving | the processor rests when there is nothing to do; with a connection the radio sleeps between the beacons, 84 to 92 % of the time when idle; without a network 99.9 % |
-| Battery, tablet with the screen on but dark, five turns each | **idle 16 mA more than the closed firmware** (187 against 171 mA for the whole tablet): the closed one lets the whole chip sleep, ours only the radio and the processor, see `HARDWARE.md`. At 20 Mbit/s 8 mA more in both directions (281 against 273, 285 against 277) |
+| Power saving | the processor rests when there is nothing to do; with a connection the whole chip sleeps between the beacons, about 10 times per second; the radio 84 to 97 % of the time when idle; without a network 99.9 % |
+| Battery, tablet with the screen on but dark, in turns | **idle the same as the closed firmware** (152 against 156 mA for the whole tablet): between two beacons the whole chip sleeps, with MAC and radio switched off, see [`HARDWARE.md`](HARDWARE.md#resting-and-sleeping). At 20 Mbit/s 8 mA more in both directions (281 against 273, 285 against 277), measured before that |
 | Frames in one go | after a pause everything goes at once; while they keep coming, frames for the host wait up to 2.5 ms and frames to be sent up to 2 ms for others (voice does not). At 20 Mbit/s that means 2600 instead of 8800 interrupts per second for the tablet, and 500 instead of 1500 transmissions |
 | Tablet asleep (WoWLAN) | stays connected. The firmware answers questions for its addresses (ARP, IPv6) and new group keys by itself, and wakes it for frames that are only for it, or when the connection ends |
 | Scheduled searches (Android: PNO) | the firmware looks for known networks by itself, also while the tablet sleeps, and wakes it when one is there |
@@ -133,7 +133,7 @@ The chip has an Xtensa processor with 500 KB of ROM that contains much of the co
 | `fw/transmit.c`, `receive.c`, `keys.c` | descriptors for the hardware |
 | `fw/tables.c` | settings of the radio, from the closed firmware of your device |
 | `fw/ap.c` | access point: beacons, answers to searches |
-| `fw/power.c`, `rest.c` | sleeping between beacons, noticing that the access point is gone; interrupts and timer |
+| `fw/power.c`, `rest.c`, `keep.c` | sleeping between beacons, noticing that the access point is gone; interrupts, timer, sleep of the whole chip; the registers that MAC and radio lose meanwhile |
 | `fw/offset.c` | constant voltage of the receiver |
 | `fw/radio.c`, `bluetooth.c` | channel, calibration, noise floor, immunity against interference, power, the line to Bluetooth |
 | `fw/scan.c` | searching |

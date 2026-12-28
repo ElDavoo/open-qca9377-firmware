@@ -53,13 +53,26 @@ def find(segments):
     ch = [a for a in t.find(26, 0x6194, 0x6228, 0x6254) if same(a)]; more = [a for a in t.find(1, 0x626c) if t.words(a, 26) and same(a) and min(t.words(a + 4, 25)) > 0xffffff]
     if len(out) < 20 or not ch or len(more) != 2: sys.exit('a table is missing in this file: that of other versions may look different')
     return sorted(out, key=lambda x: x[0]), t.words(ch[0], 9 * 26), (t.words(more[1], 26), t.words(more[0], 26))
+def kept(segments):
+    """[(register, count, list)]: what MAC and radio lose without power. Four lists of (register, 0), found by their first ones: MAC, filters, rings, analogue part. Empty if this file has none"""
+    t = Tables(segments); out = []
+    for n, first in enumerate(((0x10008, 0x10014, 0x1001c), (0x102c0, 0x102c4, 0x102c8), (0x102e0, 0x102e4, 0x102e8), (0x6000, 0x6004, 0x6008))):
+        at = [a for a in t.find(2, *first) if not any(t.words(a, 6)[1::2])]
+        if len(at) != 1: return []
+        a, last = at[0], 0
+        while (w := t.words(a, 2)) and w[1] == 0 and w[0] > last and 0x6000 <= w[0] < 0x19000 and w[0] % 4 == 0:
+            if out and out[-1][2] == n and w[0] == out[-1][0] + 4 * out[-1][1]: out[-1][1] += 1
+            else: out.append([w[0], 1, n])
+            last = w[0]; a += 8
+    return out if sum(c for r, c, n in out) <= 800 else []
 def load(file):
     fw = dict(image.elements(open(file, 'rb').read()))['fw']
     return [(a, d) for a, d, n in image.segments(fw) if d]
 if __name__ == '__main__':
-    out, channel, gain = find(load(sys.argv[1]))
+    out, channel, gain = find(load(sys.argv[1])); keep = kept(load(sys.argv[1]))
     if len(sys.argv) < 3:
         for p, k, t, w in out: print(f'place {p:2}: {len(w) // WORDS[k]:3} rows from {w[0]:#x}, kind {k}' + (f', type {t}' if t != ANY else ''))
+        print(f'{sum(c for r, c, n in keep)} registers to save for the sleep')
         sys.exit()
     hexes = lambda w: ', '.join(f'{x:#x}' for x in w)
     with open(sys.argv[2], 'w') as f:
@@ -68,3 +81,4 @@ if __name__ == '__main__':
         f.write('const struct table tables[] = {\n' + ''.join(f'\t{{ {p}, {k}, {t:#x}, {len(w) // WORDS[k]}, t{i} }},\n' for i, (p, k, t, w) in enumerate(out)) + '\t{ 0 } };\n')
         f.write('const uint32_t channel_values[CHANNEL_REGISTERS][CHANNEL_COLUMNS] = {\n' + ''.join(f'\t{{ {hexes(channel[i:i + 26])} }},\n' for i in range(0, 234, 26)) + '};\n')
         f.write('const uint32_t channel_gain[2][CHANNEL_COLUMNS] = {\n' + ''.join(f'\t{{ {hexes(g)} }},\n' for g in gain) + '};\n')
+        f.write('const struct kept kept_registers[] = { ' + ''.join(f'{{ {r:#x}, {c}, {n} }}, ' for r, c, n in keep) + '{ 0 } };\n')

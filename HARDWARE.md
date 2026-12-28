@@ -575,7 +575,7 @@ wake `waiti 0`. Numbers:
 | 2-5 | MAC. 3: a frame has come. Which events count: `0x100a4` (0-9: a queue has sent, 10-13: a ring has a frame), pending in `0x10084`, cleared by writing 1; `0x10024` = 1 lets them through. A reset of the radio clears the mask |
 | 7 | mailbox: `0x805c` which (24-27 received, 28-31 sent), `0x8058` pending |
 | 8 | timers, pending in `0x844` (bit 5: the one below) |
-| 26, 29 | the whole chip wakes up, wants to sleep, see below; not used by ours |
+| 26, 29 | the whole chip has woken up, wants to sleep, see below |
 | 30 | watchdog |
 | 31 | not the watchdog, as we thought at first: the closed firmware looks at the lowest two bits of `0x844` and goes on. Not used by ours |
 
@@ -585,15 +585,40 @@ the time, wait for two ticks, then clear and switch it on. Otherwise it still co
 **The radio** (MAC, baseband, analogue part): `0x941090` (3) sends it to sleep, (1) wakes it, which takes 0.12 ms. It keeps all registers, keys and rings. `0x102c` bit 2: asleep. The microsecond clock `0x1054` stands still meanwhile and is right
 again afterwards. Registers of the MAC must not be touched before it is awake.
 
-**The whole chip** can sleep, too, and here the closed firmware is still better: at the battery ours takes 16 to 20 mA more while nothing happens (tablet with a dark screen: Wi-Fi off 132 mA, closed firmware 132 without and 136 with a network, ours 152
-with both). What is known: when the processor waits in `waiti`, the radio sleeps and the host allows it (the driver does so 50 ms after its last access, bit 16 of the mailbox's chip control register), interrupt 29 asks. Its handler looks into `0x844`
-whether something else is pending (bits 0-15; 20 and 25-27 are only notes that stay until somebody deletes them), sets `0x124c` (bit 1 on, bit 3 off), writes 0 to `0x8d0` and says yes with bit 13 of `0xa14`. After waking up interrupt 26 comes: all ones
-to `0x8d0`, `0x124c` the other way round, bit 15 of `0xa14`. The ROM has the setup (`0x915f88`, 0 or 1) and both handlers. With 1 the MAC (`0x10000`-`0x18fff`) and the analogue part (`0x6000`, `0x7000`) lose their registers; the ROM saves and restores
-them (`0x93b1a8`, `0x93b218`) with four lists of 490, 7, 11 and 238 registers, which it wants first (`0x93b234`), otherwise it follows a pointer to nowhere. The saving has to happen before the radio sleeps.
+**The whole chip** sleeps, too: crystal and all clocks but the slow one are off (`fw/rest.c`). It wants to when the processor waits in `waiti`, the radio sleeps and the host allows it (the driver does so 50 ms after its last access, bit 16 of the mailbox's chip
+control register). How it goes:
 
-What we tried: (1) setup with 0 and the ROM's handlers, (2) setup with 1, the lists, our own handler for 29. Both run, all pings arrive, the chip asks 18 times per second and gets its yes, but interrupt 26 comes only 0.1 to 0.7 times per second: it
-hardly ever falls asleep, and nothing is saved at the battery. `0xb3c` bit 0 (ROM: `0x915f24`) has an influence; with `0x103c` bit 29, `0xb0c`, `0xab0` and `0x3a010` set as in the closed firmware it sleeps more often, but answers up to a second late.
-Something still holds it awake.
+1. Interrupt 29: "may I?" The answer must come from its handler, and only if nothing is pending in `0x844` (bits 0-15; 20 and 25-28 are only notes; writing 0 to a bit deletes it)
+2. Yes: `0x844` = 0, `0x124c` bit 3 off and 1 on, `0x8d0` = 0 ("keep awake" in the public headers of older chips, AR6003), `0xa14` bit 13
+3. **The processor has to go into `waiti` again.** An interrupt ends `waiti`, this one as well. Our first two attempts failed because of that: the main loop went on after the question and woke the radio, so the chip got its yes but slept 0.7 times per second at most
+4. The timer or the host wakes it. Interrupt 26: `0x8d0` = all ones, `0x103c` bits 25-27 off, `0x844` bit 13 off, `0x124c` bit 1 off and 3 on, `0x103c` bits 25-27 on, `0xa14` bit 15
+
+What keeps it awake: an event of the MAC that nobody has fetched (`0x10024` = 0 before going to sleep), and an old bit in `0x844`. And three traps:
+
+- The crystal needs some time to start again (`0x1034` bits 0-7: 194 ticks of 1/32768 s, 6 ms). The chip wakes up that much before its timer. If the timer comes sooner, the answer has to be no
+- The timer can end the waiting before interrupt 26, so wait for it. In our experiments a chip whose handshake had been left open never asked again, not even after the driver was loaded again and the SDIO controller was switched off and on; a restart of the tablet helped
+- A yes stays valid. If the processor went on instead of sleeping, take it back (`0x8d0` = all ones, `0x124c`), or the chip falls asleep at some later time when nobody expects it
+
+**MAC and radio without power** (`fw/keep.c`). `0x90c` says what happens to them meanwhile. Bits 0, 12, 13 off and 7 on: they keep their registers. All four on, as in the closed firmware: they are switched off and lose them; baseband and keys stay. What has to be done:
+
+1. Before the radio sleeps: reception off (`0x18048` bits 5 and 25), `0x1a354` bit 18 on, baseband off (`0x1a20c` bit 0), read the registers, `0x1a354` bit 26 on, baseband on, `0x1a354` bit 18 off. Not before the radio was set up for the first time: reading blocks then
+2. In interrupt 26, between `0x844` and `0x124c`: `0x914` bits 0-2 off, write the registers (`0x102e0`-`0x102ec` with bit 31, `0x7400` first without bit 5, then with it), `0x1a354` bit 26 off, a pulse of `0x1a20c` bit 1, `0x914` = 1, then those that let frames
+   in (`0x102c0`-`0x102cc`, `0x102f0`, `0x1803c`, `0x1869c`), `0x510c` bits 0-3 = 8, `0x10300` bits 8-9 off, `0x10384` = `0x32000`, wait for `0x5110` bit 0 to go
+3. When the radio is awake: the offsets of the converters have to be measured again as after every start of the baseband (`converter_offsets()` in `fw/radio.c`). Without it one beacon out of twenty arrives
+
+There are 746 registers in `0x10008`-`0x117f8`, `0x17000`-`0x170a8`, `0x18000`-`0x1878c`, `0x6000`-`0x66e8` and `0x7400`-`0x7450`. Not all in between may be touched, so the list is taken from the closed firmware during the build (`scripts/tables.py`). The microsecond
+clock `0x1054` stands still while the radio sleeps: do not wait with it there.
+
+What it brings, at the battery of the tablet with a dark home screen and a connection on 5 GHz, 28 December 2026 (the quietest fifth of each measurement, in turns, because Android's own work comes on top):
+
+| | mA |
+|---|---|
+| only radio and processor rest (until now) | 171 |
+| the chip sleeps, MAC and radio keep their power | 156 |
+| and they are switched off | 152 |
+| closed firmware, compared directly in four turns | 156 (ours: 152) |
+
+Without a network: no driver 144, closed firmware 148, ours before 167.
 
 **What it saves**, measured at the battery of the tablet with the screen off (4.1 V): the processor resting instead of looking all the time some 25 mA, the radio sleeping between the beacons some 50 to 100 mA; `t/current.sh` measures it.
 

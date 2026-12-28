@@ -89,6 +89,11 @@ uint32_t rest_crash(uint32_t what);		/* gives up: the host starts us again */
 void rest_watch(void);			/* the main loop is alive */
 void rest(uint32_t us);			/* the processor stops, at most this long */
 void doze(uint32_t us);			/* the radio too: only the timer and the host wake us */
+/* keep.c: MAC and radio without power */
+void keep_first(void);
+uint32_t keep_save(void);
+void keep_restore(void);
+void keep_on(void);
 /* power.c */
 enum { LONGEST_REST = 10000 };
 void power_mode(uint32_t on), power_inactive(uint32_t ms), power_connected(void), power_active(void), power_frame(uint32_t group, uint32_t flags), power_service(uint32_t classes);
