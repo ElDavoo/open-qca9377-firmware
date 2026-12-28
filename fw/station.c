@@ -27,6 +27,7 @@ struct { uint32_t bad, strength; } station_bad;				/* frames with a wrong checks
 struct { uint32_t n, strength, parts[5]; } station_beacons;		/* of our access point: how many, sum of dB over the noise */
 uint32_t station_assoc[20], station_quality[2][2];		/* bundles with 20 and 40 MHz: first frame good, bad */
 enum { RATES = 30, FIRST_HT = 8, FIRST_VHT = 17, NO_RATE = 0xff, SURE = 256 };
+enum { FINE = 5, LEVELS = 5, LEVEL = 4, CLEARLY = 24 };
 static struct vdev { struct access access[4]; uint8_t on, type, up, hears, mac[6], bssid[6]; uint16_t mhz, number, middle, mode; uint8_t dbm, gain, slow, all, group, radar; } vdevs[VDEVS];	/* rates that the host orders: management, for all, for groups */
 enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 /*
@@ -35,7 +36,7 @@ enum { BUNDLES_NO, BUNDLES_ASKED, BUNDLES_YES, BUNDLES_REFUSED };
 enum { BEST_EFFORT, BACKGROUND, VIDEO, VOICE, CLASSES };
 static const uint8_t class_of[8] = { BEST_EFFORT, BACKGROUND, BACKGROUND, BEST_EFFORT, VIDEO, VIDEO, VOICE, VOICE }, tid_of[CLASSES] = { 0, 1, 5, 6 }, rank[CLASSES] = { VOICE, VIDEO, BEST_EFFORT, BACKGROUND };
 struct flow { uint8_t bundles, token; uint16_t next, window, gap, numbered; uint32_t skip, gap_at, asked, sent; uint64_t base; };
-static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, back, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
+static struct peer { uint8_t on_trigger, triggers, most_at_once, serving; uint32_t served; uint8_t unheard, on, vdev, mac[6], width, most; uint8_t sleeps, back, number, group_key; struct flow flow[CLASSES]; uint16_t next, last[NO_QOS + 1], chance[RATES]; uint8_t level[FINE], with[FINE][LEVELS]; uint32_t sent, flags, heard, silent; struct key pair, group[GROUP_KEYS]; } peers[PEERS];
 enum { PEER_QOS = 2, PEER_HT = 0x1000, PEER_40 = 0x2000, PEER_LDPC = 0x10000, PEER_VHT = 0x2000000, PEER_80 = 0x4000000, PEER_MFP = 0x8000000 };			/* flags of the host */
 struct { uint32_t sent, unanswered, attempts, received, to_host, repeated, undecryptable, replayed, no_peer, management, too_long, busy, hidden, shown; } station_counts;
 
@@ -262,6 +263,7 @@ void peer_create(uint32_t vdev, const uint8_t *mac)
 		p->on = 1; p->vdev = vdev; copy(p->mac, mac, 6); p->heard = get(CLOCK);
 		for (uint32_t t = 0; t <= NO_QOS; t++) p->last[t] = 0xffff;
 		for (uint32_t r = 0; r < RATES; r++) p->chance[r] = SURE / 2;
+		rom_memset(p->level, 0, sizeof p->level); rom_memset(p->with, SURE / 2, sizeof p->with);
 		htt_peer(i + 1, vdev, mac, 1);
 		return;
 	}
@@ -346,7 +348,7 @@ static uint32_t another(struct peer *p, uint32_t than)			/* one that would be be
 {
 	uint32_t now = worth(p, than, p->chance[than]);
 	for (uint32_t i = 1; i < RATES; i++) {
-		uint32_t r = (p->sent / 16 + i) % RATES;
+		uint32_t r = (p->sent / 16 + p->sent / 1024 + i) % RATES;
 		if (usable(p, r) && r != than && worth(p, r, SURE) > now) return r;
 	}
 	return than;
@@ -359,6 +361,30 @@ static void learn(struct peer *p, uint32_t rate, uint32_t ok, uint32_t n)
 	int32_t now = p->chance[rate], share = SURE * ok / n;
 	now += (share - now) / (n > 3 ? 4 : 8) + (share > now) - (share < now);
 	p->chance[rate] = now < 0 ? 0 : now;
+}
+/*
+ * How strong? The output stage distorts at high power, and the finer the steps of a rate the sooner that matters: on channel 36 nothing arrives of MCS7 with the 13 dBm of the board data, and 95 % with
+ * 9; on channel 100 it needs all of them. The board data do not tell, so it is learned like the rate, for each kind of modulation from MCS5 on: what arrives with 0, 2, 4, 6, 8 dB less.
+ */
+static uint32_t fine(uint32_t r)			/* MCS5-9: 0-4; the fast ones of 11a are like MCS5 and 6. Others do not care */
+{
+	uint32_t m = r < FIRST_HT ? r - 1 : rates[r] & (r < FIRST_VHT ? 7 : 15);
+	return r < RATES && m >= 5 && m < 5 + FINE ? m - 5 : FINE;
+}
+static uint32_t level_of(const struct peer *p, uint32_t r) { uint32_t f = fine(r); return f < FINE ? p->level[f] : 0; }
+static uint32_t another_level(const struct peer *p, uint32_t r) { return fine(r) < FINE ? (level_of(p, r) + 1 + p->sent / 64 % (LEVELS - 1)) % LEVELS : 0; }
+static void learn_with(struct peer *p, uint32_t rate, uint32_t level, uint32_t ok, uint32_t n)
+{
+	uint32_t f = fine(rate), b = 0;
+	if (f == FINE) { learn(p, rate, ok, n); return; }
+	int32_t now = p->with[f][level], share = (SURE - 1) * ok / n;
+	now += (share - now) / (n > 3 ? 4 : 8) + (share > now) - (share < now);
+	p->with[f][level] = now < 0 ? 0 : now > SURE - 1 ? SURE - 1 : now;
+	if (level == p->level[f]) learn(p, rate, ok, n);
+	for (uint32_t l = 1; l < LEVELS; l++) if (p->with[f][l] > p->with[f][b]) b = l;
+	if (p->with[f][b] <= p->with[f][p->level[f]] + CLEARLY) return;
+	p->level[f] = b;
+	if (b == level && p->chance[rate] < p->with[f][b]) p->chance[rate] = p->with[f][b];
 }
 
 /*
@@ -386,7 +412,7 @@ static void checksum(uint8_t *p, uint32_t len)
  * to know the end of each with its number. Bundles only after the access point agreed (IEEE 802.11, 10.25: block acknowledgement); it then says for each frame whether it arrived.
  */
 enum { HELD = 24, WAITING = STATION_ROOM + 2 + HELD + 4, ROUNDS = 6, BUNDLE_ROUNDS = 20, LONGEST = 1640, OURS = 0xffff, LONGEST_TIME = TX_LONGEST, LONGEST_SHARED = 1500, MOST_BYTES_HT = 65535, ANSWER_TIME = 100000, ASK_AGAIN = 2000000, DOZE = 3000000 };
-static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group, class, ends; } waiting[WAITING];
+static struct waiting { uint8_t *frame, *flag; uint32_t id, order; uint64_t packet; uint16_t len, number, a, b; uint8_t vdev, peer, data, rounds, secret, done, urgent, group, class, ends, power[2]; } waiting[WAITING];
 /*
  * Frames for stations that sleep, and those for everybody if one of them does, are copied to here, so that the others do not have to wait. The host gets its place back at once. `order` is the
  * order in which they came; the numbers in the frames follow it.
@@ -761,14 +787,17 @@ static void begin(struct waiting *w, struct peer *p)
 	struct tx_secret secret;
 	const struct access *access = &vdevs[w->vdev].access[w->class];
 	uint32_t bundle = w->secret && p->flow[w->class].bundles == BUNDLES_YES, vht = p && is_vht_peer(p), shared = bluetooth_active(), most = shared ? LONGEST_SHARED : access->longest && access->longest < LONGEST_TIME ? access->longest : LONGEST_TIME, limit = most, bytes = 0, symbols, start = w->frame[22] >> 4 | w->frame[23] << 4;
-	plan.width = WIDTH_20; w->a = w->b = NO_RATE;
+	plan.width = WIDTH_20; plan.less[0] = plan.less[1] = 0; w->a = w->b = NO_RATE;
 	if (w->data && vht && !bundle) { p->sent++; plan.rate[0] = RATE_24M; plan.rate[1] = RATE_6M; plan.tries[0] = 4; plan.tries[1] = 3; }	/* VHT only exists as a bundle */
 	else if (w->data && p && !w->group) {
 		w->a = best(p, RATES); w->b = best(p, w->a); plan.tries[0] = bundle ? 1 : 2;
-		if (!w->rounds && ++p->sent % 16 == 0) { w->b = w->a; w->a = another(p, w->a); plan.tries[0] = 1; limit = most / 2; }
+		uint32_t trial = !w->rounds && ++p->sent % 16 == 0, turn = p->sent / 16 % 4;
+		if (trial) { w->b = w->a; if (turn) w->a = another(p, w->a); plan.tries[0] = 1; limit = most / 2; }		/* every fourth time the same rate with another power */
 		uint32_t rounds = !shared ? w->rounds : w->rounds > 7 ? w->rounds - 7 : 0;	/* it was probably Bluetooth */
 		if (rounds >= 3) { w->b = slower(p, w->a, rounds - 1); if (rounds >= 6) w->a = slower(p, w->a, rounds - 4); limit = most / 2; }
 		else if (bundle && cost(p, w->b) > cost(p, w->a) * 5 / 4) w->b = w->a;	/* or the second attempt would take too long */
+		w->power[0] = trial && !(turn & 1) ? another_level(p, w->a) : level_of(p, w->a); w->power[1] = level_of(p, w->b);
+		for (uint32_t i = 0; i < 2; i++) plan.less[i] = LEVEL * w->power[i];
 		plan.rate[0] = rate_of(p, w->a); plan.rate[1] = rate_of(p, w->b); plan.tries[1] = bundle ? 1 : 2;
 		if (bundle) plan.width = width_of(p);
 #ifdef EXPERIMENT
@@ -842,7 +871,7 @@ static uint32_t landed(void)
 	if (bundle) { bundle_counts.arrived += arrived; bundle_counts.silent += !arrived; }
 	if (p && !w->group) { if (arrived) alive(p); else unanswered(p); }
 	if (p && bundle) p->unheard = arrived ? 0 : p->unheard + 1;
-	if (w->a != NO_RATE && p && !(bundle && !arrived && bluetooth_active() && p->unheard % 8)) for (uint32_t i = 0; i < n; i++) learn(p, i < flying ? w->a : w->b, i + 1 == n ? arrived : 0, sent);
+	if (w->a != NO_RATE && p && !(bundle && !arrived && bluetooth_active() && p->unheard % 8)) for (uint32_t i = 0; i < n; i++) learn_with(p, i < flying ? w->a : w->b, w->power[i >= flying], i + 1 == n ? arrived : 0, sent);
 	flying = 0;
 	SHARE(end);
 	return 1;

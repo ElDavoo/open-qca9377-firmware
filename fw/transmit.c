@@ -74,6 +74,7 @@ static uint8_t carried[2][WIDTHS];			/* frames in each entry of the descriptor *
 #ifdef EXPERIMENT
 struct { uint32_t mask, at, value; } tx_tweak[6];	/* words of the descriptor for bundles, scripts/tweak.py */
 #endif
+enum { LEAST_POWER = 4 };
 /*
  * Fills the descriptor for both series and all widths and starts it. frame[i]: length on the air of each frame, without the up to 3 bytes behind it. In a bundle a frame may begin every 8 us;
  * the hardware makes room for that with empty words, but it has to be told how long the whole becomes. Less wide takes longer, so fewer frames may go then. Padding: VHT fills the last
@@ -93,7 +94,9 @@ static void go(struct tx *d, const struct tx_plan *plan, uint32_t power, const u
 		}
 		while ((time = on_air(rate, width, bytes[many - 1], &symbols)) > TX_LONGEST && many > 1) many--;
 		d->tries |= 1u << (24 + 4 * i + width);
-		r->time = (power ? power : radio_power_wide(rate, width)) << 20 | 1 << 16 | time;
+		uint32_t much = power ? power : radio_power_wide(rate, width);
+		if (much > plan->less[i] + LEAST_POWER) much -= plan->less[i];
+		r->time = much << 20 | 1 << 16 | time;
 		r->rate = (rate & 0xff) << 24; r->length = symbols << 20 | bytes[many - 1];
 		r->kind = many << 16 | (rate & RATE_HT || !(rate & 0x40)); carried[i][width] = many;
 		if (!(rate & RATE_HT)) continue;
@@ -196,7 +199,7 @@ uint32_t transmit_done(uint32_t *acknowledged)
 }
 uint32_t transmit_with(const void *frame, uint32_t len, uint32_t rate, uint32_t power)
 {
-	struct tx_plan p;
+	struct tx_plan p = { 0 };
 	uint32_t ok;
 	p.rate[0] = rate; p.tries[0] = 8; p.rate[1] = p.tries[1] = p.width = 0;
 	if (!power) return 0;

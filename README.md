@@ -50,9 +50,9 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 | Scheduled searches (Android: PNO) | the firmware looks for known networks by itself, also while the tablet sleeps, and wakes it when one is there |
 | Access point gone | noticed after 2 s without a beacon |
 | Crash or standstill | exceptions and a watchdog (10 s) reach the driver, with registers for the log; it starts the firmware again, connected after some 7 s |
-| Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send |
+| Transmit power | from the calibration of the chip, within the limit the host gives. Without a limit it does not send. **Better than the closed firmware's:** the output stage for 5 GHz distorts fast rates on some channels, so the right power for each is learned while sending. With 20 MHz on channel 36 46 instead of 33 Mbit/s, see [`HARDWARE.md`](HARDWARE.md#transmit-power) |
 
-**Missing:** WDS (4-address frames); calibration of the transmitter for the fastest rates.
+**Missing:** WDS (4-address frames). The calibration of the transmitter is not done either, but the values of the closed firmware make no difference that can be measured.
 
 ## Devices with this chip
 

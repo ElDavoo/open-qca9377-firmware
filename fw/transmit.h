@@ -40,7 +40,7 @@ uint32_t transmit(const void *frame, uint32_t len, uint32_t rate, uint32_t *ackn
 enum { RATE_HT = 0x80, RATE_VHT = 0xc0, RATE_SHORT = 0x100, RATE_LDPC = 0x200 };	/* | MCS; short guard interval; error correction, if the other side can do it */
 enum { WIDTH_20, WIDTH_40, WIDTH_80, WIDTHS };
 /* First rate[0] so often, then rate[1]. The hardware sends as wide as the channel is free at that moment, up to width */
-struct tx_plan { uint16_t rate[2]; uint8_t tries[2], width; };
+struct tx_plan { uint16_t rate[2]; uint8_t tries[2], width, less[2]; };	/* less: so many half dB below what is allowed */
 static inline uint32_t is_vht(uint32_t rate) { return (rate & 0xc0) == RATE_VHT; }
 /*
  * What the hardware encrypts. The frame in memory has a header of 24 bytes and no room for anything; the hardware adds the field for the traffic class, header and check value of CCMP.

@@ -374,6 +374,23 @@ is still to come ends that. Before that a frame is tried 20 times, from the thir
 - Limits: what the board can do (19 dBm at 1 Mbit/s, 18 at 6, 16 at MCS7 here), and what the host allows for the channel. **Without a limit from the host this firmware sends nothing.**
 - `0x180e8`: power of the acknowledgements that the hardware sends itself.
 
+**The output stage for 5 GHz distorts at less power than the board data allow, and how much less depends on the channel.** The finer the steps of a rate, the sooner that matters, and it is a cliff: 2 dB lie between "all arrive" and "none".
+Tablet to a router some metres away, share of the frames that arrive, 28 December 2026:
+
+| channel 36, 20 MHz | 5 dBm | 7 | 9 | 10 | 11 | 12 | 13 (board data) |
+|---|---|---|---|---|---|---|---|
+| MCS4 | 95 | 95 | 97 | 96 | 97 | 93 | 93 |
+| MCS5 | 96 | 97 | 94 | 96 | 94 | 84 | **48** |
+| MCS6 | 94 | 99 | 95 | 96 | 83 | 19 | **2** |
+| MCS7 | 96 | 95 | 90 | 86 | 33 | 0 | **0** |
+| MCS8 | 85 | 32 | 0 | 0 | 0 | 0 | **0** |
+
+With 40 and 80 MHz the cliffs are at the same power, within 1 dB. On channel 100 there is none up to 12 dBm; there MCS7 needs it all: 18 % arrive with 9 dBm, 76 % with 12. On 2.4 GHz none up to 16 dBm. The closed firmware sends with the
+powers of the board data, as we did (its descriptors for MCS4: 13, 12 and 11 dBm with 20, 40 and 80 MHz).
+
+No register that differs between the two firmwares moves the cliff. So the power is learned like the rate (`learn_with()` in `fw/station.c`): for each modulation from MCS5 on, what arrives with 0, 2, 4, 6 and 8 dB less. With 20 MHz on channel 36
+46 instead of 33 Mbit/s with TCP (there still with fixed limits), and on channel 100 with 5 dB more than allowed by the board data, to get above the cliff there too, 45 instead of 30; without that no difference.
+
 ## Addresses and filters
 
 - `0x18000`, `0x18004` (lower half): our address. `0x18008`, `0x1800c`: address of the access point, and our number in its network << 16.
@@ -654,7 +671,9 @@ either: we pass on those that have changed and every tenth.
   - IQ: four tables of 16 values at `0x890`, `0x8d0`, `0x910`, `0x950` behind `0x19894`/`0x19898`, two signed numbers of 9 bits each. They can only be written and read back about 20 us after the baseband was stopped (`0x1a20c` = 0).
   - Without `0x198dc` bit 0 the IQ correction destroys everything above the slowest rate, and the baseband only starts reliably with it after a pulse of bit 1 of `0x1a20c`. Then it does no harm any more, but the tables have no effect either, even with
     large values. Something is still missing.
-  - Tried with the values that the closed firmware measured on the same channel (5180 MHz, 80 MHz, a phone next to the tablet, six turns with and without, 470,000 frames): the carrier leak correction (`0x1a2d8` bit 30, `0x1a2dc`-`0x1a2e8`,
-    `0x1a300`-`0x1a314`) makes no difference: MCS 6 93.3 against 93.1 %, MCS 7 53.9 against 52.6 %, MCS 8 and 9 never arrive. The numbers of the correction in the table of gain steps were not copied, that may be what is missing.
+  - The numbers of the corrections in the table of gain steps belong to it: the closed firmware writes them (`0x9d5dd4`, `0x9d7404`) before it switches the IQ correction on. It also sets `0x1a644` and `0x1a650` for the correction.
+  - Tried three times with what the closed firmware had measured on the same channel (5180 MHz, 80 MHz). First only the carrier leak, a phone next to the tablet, 470,000 frames: MCS 6 93.3 against 93.1 %, MCS 7 53.9 against 52.6 %. Then everything
+    (leak, group numbers, IQ tables, both registers, all switched on) at 11 dBm: MCS 7 60 against 58 %. Then at 7 dBm, where the output stage does not spoil the signal: MCS 7 96 to 99 % with and without, MCS 8 6 to 14 %, MCS 9 never. **So it brings
+    nothing that can be measured here**, and what had looked like a missing calibration was too much power, see [Transmit power](#transmit-power).
 - About 300 register values that the original sets differently from the ROM: most make no measurable difference.
 - Words 7, 8, 11, 12 and 56-63 of the send descriptor.
