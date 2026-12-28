@@ -11,7 +11,7 @@ It connects to WPA2 networks on 2.4 and 5 GHz and is used in Android 17 (Lineage
 
 | | |
 |---|---|
-| Search | works, also while connected without losing it; asks where the law allows it, also with a made up address; load and noise of each channel (`iw survey dump`) |
+| Search | works, also while connected without losing it; asks where the law allows it, also with a made up address (the closed firmware `SM-T580-T580XXS5CTK1-qwlan30` offers that only for searches during sleep, seen with `iw phy`); load and noise of each channel (`iw survey dump`) |
 | Connect, WPA2 (CCMP) | works; encryption in hardware, both directions |
 | WPA3 (SAE) and protected management frames (802.11w, PMF) | work, tried with an access point that allows nothing else (hostapd 2.12, both ways of deriving the password element): 42 Mbit/s in 20 MHz against 43 with WPA2, no lost ping, also while the group key changes every 5 seconds. Forged frames that end the connection are ignored |
 | U-APSD (WMM power save), as a client and for clients of the hotspot | works, tried with Linux and an Intel card on the other side: nothing lost, waiting times like the original's or shorter |
